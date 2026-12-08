@@ -6,10 +6,10 @@ CPU and GPU kernels for neural network training and LLM inference: fixed-order C
 
 | Artifact | Contents | JPMS module and package |
 |---|---|---|
-| `org.dynamisengine:dynamis-ml-kernels-cpu:0.1.0-SNAPSHOT` | Fixed-order CPU kernels (RoPE, block quantization, reductions, activations) on Vectrix | `org.dynamisengine.nn.cpu` |
-| `org.dynamisengine:dynamis-ml-kernels-gpu:0.1.0-SNAPSHOT` | GPU kernels, Slang sources and generated Metal/SPIR-V shaders, device routing profiles | `org.dynamisengine.nn.gpu.primitives` |
+| `org.dynamisengine:dynamis-ml-kernels-cpu:0.1.0` | Fixed-order CPU kernels (RoPE, block quantization, reductions, activations) on Vectrix | `org.dynamisengine.nn.cpu` |
+| `org.dynamisengine:dynamis-ml-kernels-gpu:0.1.0` | GPU kernels, Slang sources and generated Metal/SPIR-V shaders, device routing profiles | `org.dynamisengine.nn.gpu.primitives` |
 
-Runtime dependencies are DynamisGPU `2.0.0-alpha.4` (`dynamis-gpu-api`, `dynamis-gpu-kernels`) and Vectrix `5.0.0-alpha.2`. Both move to their final 2.0.0 and 5.0.0 releases when those are published.
+Runtime dependencies are DynamisGPU `2.0.0` (`dynamis-gpu-api`, `dynamis-gpu-kernels`) and Vectrix `5.0.0`. Releases are GitHub Maven bundles ([v0.1.0](https://github.com/ljramones/DynamisMLKernels/releases/tag/v0.1.0)); install with the bundle's `install.sh` after the parent, Vectrix and DynamisGPU bundles.
 
 ## History
 
@@ -26,6 +26,8 @@ These kernels began in DynamisGPU. They moved into NNJava on 2026-12-05 (`nnjava
 MAVEN_REPOSITORY=~/.m2/repository .github/scripts/install-bundles.sh   # verified Dynamis release bundles
 mvn clean verify
 ```
+
+A release bundle is built with `scripts/package-release.sh` (reproducible: two builds from one commit give identical assets).
 
 Hardware conformance runs one backend at a time (`metal`, `moltenvk`, `lavapipe`) in `fidelity` or `validation` mode:
 
