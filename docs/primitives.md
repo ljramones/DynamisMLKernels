@@ -1,10 +1,10 @@
-# NNJava GPU primitives
+# DynamisMLKernels GPU kernels
 
-The `nnjava-gpu-primitives` module owns the ML kernels, precision contracts and device routing. It uses DynamisGPU for devices, dispatch, replay, general data-parallel kernels and shader compilation. The release numbers in the measurements below refer to the original DynamisGPU benchmarks. [General kernel reference](https://github.com/ljramones/DynamicGPU/blob/main/docs/primitives.md)
+The `dynamis-ml-kernels-gpu` module owns the ML kernels, precision contracts and device routing. It uses DynamisGPU for devices, dispatch, replay, general data-parallel kernels and shader compilation. The release numbers in the measurements below refer to the original DynamisGPU benchmarks. [General kernel reference](https://github.com/ljramones/DynamicGPU/blob/main/docs/primitives.md)
 
 With the pinned releases installed in `MAVEN_REPOSITORY`, run `python3 tools/build_gpu_shaders.py` after changing a Slang source. The Apple fidelity job verifies the generated Metal, SPIR-V and reflection files byte-for-byte.
 
-`nnjava-gpu-primitives` (module `org.dynamisengine.nn.gpu.primitives`) supplies exact and throughput kernels for `nnjava-backend-gpu`. Its Slang shaders are built with `dynamis-gpu-shaders`. Each primitive documents its numerical contract.
+`dynamis-ml-kernels-gpu` (module `org.dynamisengine.nn.gpu.primitives`) supplies exact and throughput kernels for `nnjava-backend-gpu`. Its Slang shaders are built with `dynamis-gpu-shaders`. Each primitive documents its numerical contract.
 
 | Primitive | Does | Since |
 |---|---|---|

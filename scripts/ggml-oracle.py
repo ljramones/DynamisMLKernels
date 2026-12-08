@@ -3,7 +3,7 @@
 #
 #   python3 -m venv /tmp/gguf && /tmp/gguf/bin/pip install gguf numpy
 #   /tmp/gguf/bin/python scripts/ggml-oracle.py \
-#       nnjava-gpu-primitives/src/test/resources/org/dynamisengine/nn/gpu/primitives/ggml-blocks.bin   # synthetic, committed
+#       dynamis-ml-kernels-gpu/src/test/resources/org/dynamisengine/nn/gpu/primitives/ggml-blocks.bin   # synthetic, committed
 #   /tmp/gguf/bin/python scripts/ggml-oracle.py /tmp/synthetic.bin /tmp/real.bin model1.gguf ...         # real slices
 #
 # then run GgufBlocksTest and the Quantized conformance tests with -Dgguf.samples=/tmp/real.bin. The real slices are

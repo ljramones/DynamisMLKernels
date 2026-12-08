@@ -13,8 +13,8 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 version = ET.parse(root / "pom.xml").findtext(".//{*}properties/{*}dynamisgpu.version")
 jar = Path(os.environ["MAVEN_REPOSITORY"]) / "org/dynamisengine/dynamis-gpu-shaders" / version / f"dynamis-gpu-shaders-{version}.jar"
-source = root / "nnjava-gpu-primitives/src/main/slang"
-resources = root / "nnjava-gpu-primitives/src/main/resources/org/dynamisengine/nn/gpu/primitives/kernels"
+source = root / "dynamis-ml-kernels-gpu/src/main/slang"
+resources = root / "dynamis-ml-kernels-gpu/src/main/resources/org/dynamisengine/nn/gpu/primitives/kernels"
 def generate(source, resources, extra):
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp)

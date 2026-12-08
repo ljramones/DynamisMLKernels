@@ -372,8 +372,8 @@ same bits everywhere, so the rest of your code needs no special care. See [conve
 - [Conventions](https://github.com/ljramones/vectrix/blob/main/docs/conventions.md): row-major matrices, scratch arrays, determinism, threading, the SIMD jar.
 - [State estimation](https://github.com/ljramones/vectrix/blob/main/docs/guides/state-estimation.md): Kalman and particle filters, which use `hash.Philox` and
   `ReproducibleMath` the same way.
-- Example: [TinyNetwork](../nnjava-cpu-kernels/src/test/java/org/dynamisengine/nn/cpu/TinyNetwork.java).
+- Example: [TinyNetwork](../dynamis-ml-kernels-cpu/src/test/java/org/dynamisengine/nn/cpu/TinyNetwork.java).
 - Source: [blas](https://github.com/ljramones/vectrix/blob/main/vectrix-core/src/main/java/org/dynamisengine/vectrix/blas/),
-  [nn](../nnjava-cpu-kernels/src/main/java/org/dynamisengine/nn/cpu/),
+  [nn](../dynamis-ml-kernels-cpu/src/main/java/org/dynamisengine/nn/cpu/),
   [core.ReproducibleMath](https://github.com/ljramones/vectrix/blob/main/vectrix-core/src/main/java/org/dynamisengine/vectrix/core/ReproducibleMath.java),
   [hash.Philox](https://github.com/ljramones/vectrix/blob/main/vectrix-core/src/main/java/org/dynamisengine/vectrix/hash/Philox.java).

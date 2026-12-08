@@ -4,11 +4,11 @@
     <modelVersion>4.0.0</modelVersion>
     <parent>
         <groupId>org.dynamisengine</groupId>
-        <artifactId>nnjava-parent</artifactId>
+        <artifactId>dynamis-ml-kernels-parent</artifactId>
         <version>0.1.0-SNAPSHOT</version>
     </parent>
-    <artifactId>nnjava-gpu-primitives</artifactId>
-    <name>NNJava GPU primitives</name>
+    <artifactId>dynamis-ml-kernels-gpu</artifactId>
+    <name>DynamisMLKernels GPU kernels</name>
     <dependencies>
         <dependency>
             <groupId>org.dynamisengine</groupId>
@@ -20,7 +20,7 @@
         </dependency>
         <dependency>
             <groupId>org.dynamisengine</groupId>
-            <artifactId>nnjava-cpu-kernels</artifactId>
+            <artifactId>dynamis-ml-kernels-cpu</artifactId>
         </dependency>
         <dependency>
             <groupId>org.dynamisengine</groupId>

@@ -20,7 +20,7 @@ classes = {key.split(".")[0] for key in expected}
 observed = Counter()
 skips = []
 failures = []
-reports = root / "nnjava-gpu-primitives/target/surefire-reports"
+reports = root / "dynamis-ml-kernels-gpu/target/surefire-reports"
 for path in sorted(reports.glob("TEST-*.xml")):
     suite = ET.parse(path).getroot()
     cls = suite.attrib["name"].rsplit(".", 1)[-1]

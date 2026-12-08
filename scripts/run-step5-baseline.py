@@ -48,7 +48,7 @@ def job(repo, backend, phase):
     cls = ("Metal" if native else "Vulkan") + suffix
     method = "#unpackF16MatchesUnpackThenCast" if phase == "precision" else ""
     profile = "gpu,metal" if native else "gpu,vulkan"
-    cmd = ["mvn", "-o", "-B", "-pl", "nnjava-gpu-primitives",
+    cmd = ["mvn", "-o", "-B", "-pl", "dynamis-ml-kernels-gpu",
            "-am", "-P" + profile, "-Dcompute." + backend + ".required=true", "test", "-Dtest=" + cls + method, "-Dsurefire.failIfNoSpecifiedTests=false"]
     env = os.environ.copy()
     if not native:
@@ -69,7 +69,7 @@ def job(repo, backend, phase):
             cmd += ["-Dblock.quantPrefill=dequant", "-Dblock.prefill=512", "-Dblock.decode=4096", "-Dblock.sustainMinutes=20"]
         else:
             cmd += ["-Dblock.prefill=17", "-Dblock.decode=4096,32768"]
-    xml = repo / "nnjava-gpu-primitives/target/surefire-reports" / ("TEST-" + PREFIX + cls + ".xml")
+    xml = repo / "dynamis-ml-kernels-gpu/target/surefire-reports" / ("TEST-" + PREFIX + cls + ".xml")
     return cmd, env, xml
 
 
@@ -236,7 +236,7 @@ def main():
         if b + "-" + p in selected and p in {"stack", "soak"}:
             selected.add(b + "-precision")
     repo = args.repo.resolve()
-    if not (repo / "nnjava-gpu-primitives/pom.xml").is_file() or sys.platform != "darwin":
+    if not (repo / "dynamis-ml-kernels-gpu/pom.xml").is_file() or sys.platform != "darwin":
         parser.error("requires the NNJava checkout on the M4 Max host")
     if args.out and (args.out.resolve() == repo or repo in args.out.resolve().parents):
         parser.error("keep raw results outside the repository")

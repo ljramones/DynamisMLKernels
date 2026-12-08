@@ -1,4 +1,4 @@
-# NNJava GPU primitives
+# DynamisMLKernels GPU kernels
 
 This example records a fixed-order GEMM, submits it and reads back its output.
 

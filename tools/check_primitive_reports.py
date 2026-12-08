@@ -8,7 +8,7 @@ backend, mode = sys.argv[1:]
 minimum = {"metal": {"fidelity": 132, "validation": 130},
            "moltenvk": {"fidelity": 124, "validation": 122},
            "lavapipe": {"fidelity": 124, "validation": 122}}[backend][mode]
-reports = Path("nnjava-gpu-primitives/target/surefire-reports")
+reports = Path("dynamis-ml-kernels-gpu/target/surefire-reports")
 fixed = json.loads(Path("tools/fixed-gpu-baseline.json").read_text())["methods"]
 fixed_classes = {key.split(".")[0] for key in fixed}
 cases = [case for p in reports.glob("TEST-org.dynamisengine.nn.gpu.primitives.*.xml")
