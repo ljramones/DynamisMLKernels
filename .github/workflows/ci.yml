@@ -26,6 +26,9 @@ jobs:
         run: |
           if [ "$PROFILE" = simd ]; then extra=-Psimd; else extra=; fi
           mvn -B -Dmaven.repo.local="$RUNNER_TEMP/m2" $extra clean verify
+      - name: Check kernel ownership against DynamisGPU
+        if: matrix.profile == 'scalar'
+        run: MAVEN_REPOSITORY="$RUNNER_TEMP/m2" python3 tools/check_gpu_ownership.py
 
   hardware:
     # Lavapipe, Metal and MoltenVK conformance through DynamisGPU's reusable workflow, using this repository's
