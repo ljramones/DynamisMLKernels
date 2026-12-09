@@ -33,6 +33,6 @@ jobs:
   hardware:
     # Lavapipe, Metal and MoltenVK conformance through DynamisGPU's reusable workflow, using this repository's
     # .github/scripts/install-bundles.sh and gpu-conformance.sh.
-    uses: ljramones/DynamicGPU/.github/workflows/ci.yml@67b190e5a8e45a042b49ae095bc0a9338f66e8f8
+    uses: ljramones/DynamisGPU/.github/workflows/ci.yml@22e3d1a16e55899befec55e513570b8a9d728a01
     with:
-      gpu_tools_ref: 67b190e5a8e45a042b49ae095bc0a9338f66e8f8
+      gpu_tools_ref: 22e3d1a16e55899befec55e513570b8a9d728a01

@@ -45,7 +45,7 @@ This Maven repository bundle is distributed through GitHub, not Maven Central. R
 
 Install with `sh install.sh`, or use this directory's repository/ folder as a Maven file repository.
 Install first: dynamis-parent 1.0.1, Vectrix 5.0.0 and DynamisGPU 2.0.0 from their GitHub releases
-(https://github.com/ljramones/dynamis-parent, .../vectrix, .../DynamicGPU).
+(https://github.com/ljramones/dynamis-parent, .../vectrix, .../DynamisGPU).
 """
 install = f"""#!/bin/sh
 set -eu

@@ -1,6 +1,6 @@
 # DynamisMLKernels GPU kernels
 
-The `dynamis-ml-kernels-gpu` module owns the ML kernels, precision contracts and device routing. It uses DynamisGPU for devices, dispatch, replay, general data-parallel kernels and shader compilation. The release numbers in the measurements below refer to the original DynamisGPU benchmarks. [General kernel reference](https://github.com/ljramones/DynamicGPU/blob/main/docs/primitives.md)
+The `dynamis-ml-kernels-gpu` module owns the ML kernels, precision contracts and device routing. It uses DynamisGPU for devices, dispatch, replay, general data-parallel kernels and shader compilation. The release numbers in the measurements below refer to the original DynamisGPU benchmarks. [General kernel reference](https://github.com/ljramones/DynamisGPU/blob/main/docs/primitives.md)
 
 With the pinned releases installed in `MAVEN_REPOSITORY`, run `python3 tools/build_gpu_shaders.py` after changing a Slang source. The Apple fidelity job verifies the generated Metal, SPIR-V and reflection files byte-for-byte.
 
@@ -642,7 +642,7 @@ A length limits **key columns**. Causality still uses the physical key count of 
 FP32 negative-infinity LSE, zero dQ and zero contributions to dK and dV. Shared KV heads still receive the
 gradients from their visible query heads. Cache capacity beyond `shape.keys()` retains the existing write rules.
 Ordinary attention uses the original overloads. The fused kernels retain their published forward and backward
-accuracy bounds over the visible keys. [Release notes](https://github.com/ljramones/DynamicGPU/blob/main/docs/releases/1.14.1.md)
+accuracy bounds over the visible keys. [Release notes](https://github.com/ljramones/DynamisGPU/blob/main/docs/releases/1.14.1.md)
 
 ### Fused (1.11.0)
 
@@ -670,8 +670,8 @@ in the sequence, and with the causal mask key blocks that no query of a group se
     Llama 3.1 8B prompts, the final package saved 0.83 and 1.02 ms/token and matched all stock logits bit for bit.
     Starting from 24,574 occupied tokens, the 24K-only package saved 1.24 ms/token in four paired 128-call
     confirmations. Under the 0.1.0 ranges, ordinary decode resumed after a 32,768-token prefix on call 513 (33,281 visible keys).
-    [Step 19 hardware results](https://github.com/ljramones/DynamicGPU/blob/main/docs/history/benchmarks-1.15-step19.md), [Step 20 range qualification](https://github.com/ljramones/DynamicGPU/blob/main/docs/history/benchmarks-1.15-step20.md),
-    and [Step 21 application measurements](https://github.com/ljramones/DynamicGPU/blob/main/docs/history/benchmarks-1.15-step21.md)
+    [Step 19 hardware results](https://github.com/ljramones/DynamisGPU/blob/main/docs/history/benchmarks-1.15-step19.md), [Step 20 range qualification](https://github.com/ljramones/DynamisGPU/blob/main/docs/history/benchmarks-1.15-step20.md),
+    and [Step 21 application measurements](https://github.com/ljramones/DynamisGPU/blob/main/docs/history/benchmarks-1.15-step21.md)
   - **Short decode, Metal** (head dimension 128, up to 512 keys and 8 rows per KV head). One 512-thread group per
     output row computes Q·K, the softmax, and P·V, then writes O directly. K and V can be paged. This needs
     32-lane SIMD-groups and room for 512 threads in the compiled pipeline. Other configurations use Slang decode.
@@ -1054,7 +1054,7 @@ backend and benchmark sources match tag `v1.16.0`. B was the `v1.17.0` merge at 
 | 1.17.0 | 162.47, 161.87, 162.75, 164.68 | 162.61 ms |
 
 The historical 1.14.1 result was 154.97 ms and the
-1.17.0 merge CI run measured 182.25 ms. The matched revisions differed by 0.05 ms. [1.14.1 benchmark](https://github.com/ljramones/DynamicGPU/blob/main/docs/benchmarks-1.14.1.md) · [1.17.0 merge CI](https://github.com/ljramones/DynamicGPU/actions/runs/47447585451)
+1.17.0 merge CI run measured 182.25 ms. The matched revisions differed by 0.05 ms. [1.14.1 benchmark](https://github.com/ljramones/DynamisGPU/blob/main/docs/benchmarks-1.14.1.md) · [1.17.0 merge CI](https://github.com/ljramones/DynamisGPU/actions/runs/47447585451)
 
 ## Tensor programs (1.14.0)
 
