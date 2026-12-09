@@ -1,6 +1,7 @@
 // One real-checkpoint decode row. Each set of TPC threads computes one up/gate pair in the SKINNY order (contract v2
 // C2.1: unit u to accumulator u % 16, each in order, then a fixed tree at strides 8, 4, 2, 1; TPC = 8 holds
-// accumulators t and t + 8 in thread t and adds them first). Both components use the same FP16 inputs.
+// accumulators t and t + 8 in thread t and adds them first; TPC = 32, paired, holds accumulator t in thread t < 16 and
+// takes thread t + 16's term of the next unit by a subgroup shuffle). Both components use the same FP16 inputs.
 #include "quant_common.slang"
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint4> activations;
@@ -12,7 +13,7 @@ static const uint K = 4096;
 static const uint N = 14336;
 static const uint PARAM_VECTORS = N * K / 32;  // 32 nibble codes per uint4
 static const uint ACCUMULATORS = 16;
-// Threads per up/gate pair: 16 or 8 (result-preserving; chosen by speed)
+// Threads per up/gate pair: 16, 8 or 32 (paired); result-preserving, chosen by speed
 [vk::constant_id(4)] const uint TPC = 16;
 static const uint THREADS = 256;
 groupshared float2 partial[THREADS];
@@ -61,12 +62,19 @@ void gemm_q4k_fused_up_gate(uint3 group : SV_GroupID, uint3 local : SV_GroupThre
         }
         float2 scaled = float2(upScale.x, gateScale.x) * dotPair;
         float2 correction = float2(upScale.y, gateScale.y) * sumA;
-        if ((unit % ACCUMULATORS) >= TPC) acc8 = acc8 + (scaled - correction);
-        else acc = acc + (scaled - correction);
+        float2 term = scaled - correction;
+        if (TPC == 32)
+        {
+            // K / 32 = 128 units, a multiple of 32: every thread has a unit at every step
+            float2 other = float2(WaveReadLaneAt(term.x, (lane + 16) & 31), WaveReadLaneAt(term.y, (lane + 16) & 31));
+            if (lane < 16) acc = (acc + term) + other;
+        }
+        else if ((unit % ACCUMULATORS) >= TPC) acc8 = acc8 + term;
+        else acc = acc + term;
     }
     // The tree's stride-8 step: within the thread when TPC = 8, else across threads below
     partial[lid] = TPC == 8 ? acc + acc8 : acc;
-    for (uint w = TPC / 2; w > 0; w /= 2)
+    for (uint w = (TPC == 32 ? 16 : TPC) / 2; w > 0; w /= 2)
     {
         GroupMemoryBarrierWithGroupSync();
         if (lane < w) partial[lid] = partial[lid] + partial[lid + w];

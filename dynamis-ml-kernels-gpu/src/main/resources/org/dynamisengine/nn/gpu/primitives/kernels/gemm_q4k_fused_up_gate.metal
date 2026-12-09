@@ -91,8 +91,8 @@ struct KernelContext_0
     uint column_0 = _S9 + _S10;
     float2 _S11 = float2(0.0) ;
     uint unit_0 = lane_0;
-    float2 acc8_0 = _S11;
     float2 acc_0 = _S11;
+    float2 acc8_0 = _S11;
     for(;;)
     {
         uint unit_1 = unit_0 + TPC_0;
@@ -160,28 +160,56 @@ struct KernelContext_0
         float value_29 = qF16ToF32_0((_S31[2U]) >> 16U);
         float value_30 = qF16ToF32_0((_S31[3U]) >> 0U);
         float value_31 = qF16ToF32_0((_S31[3U]) >> 16U);
-        float2 scaled_0 = float2(upScale_0.x, gateScale_0.x) * fma(float2(value_31) , float2((_S32 >> _S26) & _S19), fma(float2(value_30) , float2((_S32 >> _S25) & _S19), fma(float2(value_29) , float2((_S32 >> _S24) & _S19), fma(float2(value_28) , float2((_S32 >> _S23) & _S19), fma(float2(value_27) , float2((_S32 >> _S22) & _S19), fma(float2(value_26) , float2((_S32 >> _S21) & _S19), fma(float2(value_25) , float2((_S32 >> _S20) & _S19), fma(float2(value_24) , float2((_S32 >> _S18) & _S19), fma(float2(value_23) , float2((_S30 >> _S26) & _S19), fma(float2(value_22) , float2((_S30 >> _S25) & _S19), fma(float2(value_21) , float2((_S30 >> _S24) & _S19), fma(float2(value_20) , float2((_S30 >> _S23) & _S19), fma(float2(value_19) , float2((_S30 >> _S22) & _S19), fma(float2(value_18) , float2((_S30 >> _S21) & _S19), fma(float2(value_17) , float2((_S30 >> _S20) & _S19), fma(float2(value_16) , float2((_S30 >> _S18) & _S19), fma(float2(value_15) , float2((_S28 >> _S26) & _S19), fma(float2(value_14) , float2((_S28 >> _S25) & _S19), fma(float2(value_13) , float2((_S28 >> _S24) & _S19), fma(float2(value_12) , float2((_S28 >> _S23) & _S19), fma(float2(value_11) , float2((_S28 >> _S22) & _S19), fma(float2(value_10) , float2((_S28 >> _S21) & _S19), fma(float2(value_9) , float2((_S28 >> _S20) & _S19), fma(float2(value_8) , float2((_S28 >> _S18) & _S19), fma(float2(value_7) , float2((_S17 >> _S26) & _S19), fma(float2(value_6) , float2((_S17 >> _S25) & _S19), fma(float2(value_5) , float2((_S17 >> _S24) & _S19), fma(float2(value_4) , float2((_S17 >> _S23) & _S19), fma(float2(value_3) , float2((_S17 >> _S22) & _S19), fma(float2(value_2) , float2((_S17 >> _S21) & _S19), fma(float2(value_1) , float2((_S17 >> _S20) & _S19), fma(float2(value_0) , float2((_S17 >> _S18) & _S19), _S11))))))))))))))))))))))))))))))));
-        float2 correction_0 = float2(upScale_0.y, gateScale_0.y) * float2((value_0 + value_1 + value_2 + value_3 + value_4 + value_5 + value_6 + value_7 + value_8 + value_9 + value_10 + value_11 + value_12 + value_13 + value_14 + value_15 + value_16 + value_17 + value_18 + value_19 + value_20 + value_21 + value_22 + value_23 + value_24 + value_25 + value_26 + value_27 + value_28 + value_29 + value_30 + value_31)) ;
-        if((unit_0 % 16U) >= TPC_0)
+        float2 term_0 = float2(upScale_0.x, gateScale_0.x) * fma(float2(value_31) , float2((_S32 >> _S26) & _S19), fma(float2(value_30) , float2((_S32 >> _S25) & _S19), fma(float2(value_29) , float2((_S32 >> _S24) & _S19), fma(float2(value_28) , float2((_S32 >> _S23) & _S19), fma(float2(value_27) , float2((_S32 >> _S22) & _S19), fma(float2(value_26) , float2((_S32 >> _S21) & _S19), fma(float2(value_25) , float2((_S32 >> _S20) & _S19), fma(float2(value_24) , float2((_S32 >> _S18) & _S19), fma(float2(value_23) , float2((_S30 >> _S26) & _S19), fma(float2(value_22) , float2((_S30 >> _S25) & _S19), fma(float2(value_21) , float2((_S30 >> _S24) & _S19), fma(float2(value_20) , float2((_S30 >> _S23) & _S19), fma(float2(value_19) , float2((_S30 >> _S22) & _S19), fma(float2(value_18) , float2((_S30 >> _S21) & _S19), fma(float2(value_17) , float2((_S30 >> _S20) & _S19), fma(float2(value_16) , float2((_S30 >> _S18) & _S19), fma(float2(value_15) , float2((_S28 >> _S26) & _S19), fma(float2(value_14) , float2((_S28 >> _S25) & _S19), fma(float2(value_13) , float2((_S28 >> _S24) & _S19), fma(float2(value_12) , float2((_S28 >> _S23) & _S19), fma(float2(value_11) , float2((_S28 >> _S22) & _S19), fma(float2(value_10) , float2((_S28 >> _S21) & _S19), fma(float2(value_9) , float2((_S28 >> _S20) & _S19), fma(float2(value_8) , float2((_S28 >> _S18) & _S19), fma(float2(value_7) , float2((_S17 >> _S26) & _S19), fma(float2(value_6) , float2((_S17 >> _S25) & _S19), fma(float2(value_5) , float2((_S17 >> _S24) & _S19), fma(float2(value_4) , float2((_S17 >> _S23) & _S19), fma(float2(value_3) , float2((_S17 >> _S22) & _S19), fma(float2(value_2) , float2((_S17 >> _S21) & _S19), fma(float2(value_1) , float2((_S17 >> _S20) & _S19), fma(float2(value_0) , float2((_S17 >> _S18) & _S19), _S11)))))))))))))))))))))))))))))))) - float2(upScale_0.y, gateScale_0.y) * float2((value_0 + value_1 + value_2 + value_3 + value_4 + value_5 + value_6 + value_7 + value_8 + value_9 + value_10 + value_11 + value_12 + value_13 + value_14 + value_15 + value_16 + value_17 + value_18 + value_19 + value_20 + value_21 + value_22 + value_23 + value_24 + value_25 + value_26 + value_27 + value_28 + value_29 + value_30 + value_31)) ;
+        float2 acc_1;
+        if(TPC_0 == 32U)
         {
-            acc8_0 = acc8_0 + (scaled_0 - correction_0);
+            int _S33 = int((lane_0 + 16U) & 31U);
+            float _S34 = (simd_shuffle((term_0.x), ushort((_S33))));
+            float _S35 = (simd_shuffle((term_0.y), ushort((_S33))));
+            float2 other_0 = float2(_S34, _S35);
+            if(lane_0 < 16U)
+            {
+                acc_1 = acc_0 + term_0 + other_0;
+            }
+            else
+            {
+                acc_1 = acc_0;
+            }
         }
         else
         {
-            acc_0 = acc_0 + (scaled_0 - correction_0);
+            float2 acc8_1;
+            if((unit_0 % 16U) >= TPC_0)
+            {
+                float2 _S36 = acc8_0 + term_0;
+                acc_1 = acc_0;
+                acc8_1 = _S36;
+            }
+            else
+            {
+                acc_1 = acc_0 + term_0;
+                acc8_1 = acc8_0;
+            }
+            acc8_0 = acc8_1;
         }
         unit_0 = unit_1;
+        acc_0 = acc_1;
     }
     if(TPC_0 == 8U)
     {
-        acc8_0 = acc_0 + acc8_0;
+        acc_0 = acc_0 + acc8_0;
+    }
+    (*(&kernelContext_0)->partial_0)[lid_0] = acc_0;
+    if(TPC_0 == 32U)
+    {
+        unit_0 = 16U;
     }
     else
     {
-        acc8_0 = acc_0;
+        unit_0 = TPC_0;
     }
-    (*(&kernelContext_0)->partial_0)[lid_0] = acc8_0;
-    uint w_0 = TPC_0 / 2U;
+    uint w_0 = unit_0 / 2U;
     for(;;)
     {
         if(w_0 > 0U)
@@ -201,8 +229,8 @@ struct KernelContext_0
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if(lane_0 == 0U)
     {
-        float _S33 = (*(&kernelContext_0)->partial_0)[lid_0].y;
-        *((&kernelContext_0)->result_0+column_0) = half(_S33 / (1.0 + exp(- _S33)) * float(half((*(&kernelContext_0)->partial_0)[lid_0].x)));
+        float _S37 = (*(&kernelContext_0)->partial_0)[lid_0].y;
+        *((&kernelContext_0)->result_0+column_0) = half(_S37 / (1.0 + exp(- _S37)) * float(half((*(&kernelContext_0)->partial_0)[lid_0].x)));
     }
     return;
 }

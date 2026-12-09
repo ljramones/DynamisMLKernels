@@ -59,9 +59,12 @@ public final class QuantizedGemm implements AutoCloseable {
     /** Threads per up/gate pair of the fused FFN kernel (16 or 8; same bits). */
     static volatile int fusedThreads = Integer.getInteger("dynamismlkernels.fused.threads", 16);
     static int skinnyColumns() { return 256 / skinnyThreads * 2; }
-    /** The thread mapping's specialization (constant 4), validated: 16 or 8 threads per output. */
+    /**
+     * The thread mapping's specialization (constant 4), validated: 16 or 8 threads per output, or 32, paired (thread
+     * t + 16 hands its unit's terms to thread t by a subgroup shuffle; needs 32-wide subgroups).
+     */
     static Map<Integer, Integer> mapping(int threads) {
-        if (threads != 8 && threads != 16) throw new IllegalStateException("threads per output must be 8 or 16: " + threads);
+        if (threads != 8 && threads != 16 && threads != 32) throw new IllegalStateException("threads per output must be 8, 16 or 32: " + threads);
         return Map.of(4, threads);
     }
     private static final List<Access> ACCESSES = List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ);
@@ -158,13 +161,14 @@ public final class QuantizedGemm implements AutoCloseable {
     private GpuComputePipeline pipeline(Algorithm algorithm, QuantizedMatrix w, int m) {
         int rows = algorithm == Algorithm.SKINNY ? rowsTier(m) : 0;
         int threads = skinnyThreads;
-        if (threads != 8 && threads != 16) throw new IllegalStateException("SKINNY threads per column set must be 8 or 16: " + threads);
+        mapping(threads);
         String key = algorithm + "/" + w.format() + "/" + w.block() + "/" + rows + (algorithm == Algorithm.SKINNY ? "/" + threads : "");
         var p = pipelines.get(key);
         if (p == null) {
             Map<String, Object> constants = new java.util.HashMap<>(Map.of("QFORMAT", w.format().ordinal(), "QBLOCK", w.block()));
             if (algorithm == Algorithm.SKINNY) { constants.put("QROWS", rows); constants.put("QTPC", threads); }
-            p = device.pipeline(GemmF16.KERNELS.pipeline(kernel(algorithm, input, output), ACCESSES, types(input, output), Set.of(), constants));
+            p = device.pipeline(GemmF16.KERNELS.pipeline(kernel(algorithm, input, output), ACCESSES, types(input, output),
+                    algorithm == Algorithm.SKINNY && threads == 32 ? Set.of(GpuCapabilities.SUBGROUP_SHUFFLE) : Set.of(), constants));
             pipelines.put(key, p);
         }
         return p;

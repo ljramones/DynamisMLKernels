@@ -49,7 +49,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * {@code EMU_L16} is contract v2's C2.1 order (16 accumulators).
  * <p>
  * {@link #kernelsEqualContractOrder} checks every C2.1 kernel against {@code EMU_L16} bit for bit on the same operands,
- * in both thread mappings (16 threads per output, or 8 with two accumulators each): SKINNY at FP32 output for m = 16,
+ * in every thread mapping (16 threads per output; 8 with two accumulators each; 32, paired): SKINNY at FP32 output for m = 16,
  * 4 and 1; the fixed packed K/V and down kernels at FP16 output; the fused up/gate kernel against the separate SKINNY
  * up and SwiGLU gate it replaces.
  * <p>
@@ -136,7 +136,7 @@ class QuantizedOrderCheckProbe {
             org.junit.jupiter.api.Assertions.assertEquals(0, emulationMismatches, "device SKINNY must equal the EMU_L16 order bit for bit");
     }
 
-    /** Every C2.1 kernel, in both thread mappings, equals EMU_L16 bit for bit on the captured operands. */
+    /** Every C2.1 kernel, in every thread mapping, equals EMU_L16 bit for bit on the captured operands. */
     @Test void kernelsEqualContractOrder() throws IOException {
         var groups = read(Path.of(System.getProperty("phase2a.operands")));
         var report = new StringBuilder("# C2.1 kernels against EMU_L16\n\n| Weight | Kernel | Threads per output | Outputs | Differing |\n|---|---|---:|---:|---:|\n");
@@ -145,7 +145,7 @@ class QuantizedOrderCheckProbe {
         try {
             Map<String, float[][]> emulated = new LinkedHashMap<>();
             for (var g : groups) emulated.put(g.name(), emulate(g.matrix(), g.packed(), g.rows(), 16, false));
-            for (int threads : new int[] {16, 8}) {
+            for (int threads : new int[] {16, 8, 32}) {
                 QuantizedGemm.skinnyThreads = threads;
                 QuantizedGemm.packedThreads = threads;
                 QuantizedGemm.fusedThreads = threads;

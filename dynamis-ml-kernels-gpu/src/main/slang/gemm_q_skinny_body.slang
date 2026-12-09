@@ -7,13 +7,17 @@
 // elements of a K format) go to 16 accumulators (unit u to accumulator u % 16); each accumulator takes its units in
 // order, each unit's s = sum a q in order of k, and adds its term (gemm_q_common.slang); then the accumulators combine
 // in a fixed tree (accumulator a takes a + w, w = 8, 4, 2, 1).
-// The thread mapping is not part of the order: QTPC threads serve one column set, thread t holding accumulators t and,
-// with QTPC = 8, t + 8 (combined first, which is the tree's stride-8 step). A group of 256 threads computes
-// 256 / QTPC * 2 columns, each thread 2 columns, so one read of A serves both.
+// The thread mapping is not part of the order: QTPC threads serve one column set, each thread 2 columns, so one read
+// of A serves both; a group of 256 threads computes 256 / QTPC * 2 columns.
+// - QTPC = 16: thread t holds accumulator t.
+// - QTPC = 8: thread t holds accumulators t and t + 8, added first (the tree's stride-8 step).
+// - QTPC = 32 (paired; needs 32-wide subgroups): thread t < 16 holds accumulator t. Threads t and t + 16 compute the
+//   terms of units b + t and b + t + 16 of each step of 32 units, and thread t adds both in unit order, taking
+//   t + 16's term by a subgroup shuffle. The loads are those of 0.1.x's 32-lane kernel.
 #include "gemm_q_common.slang"
 
 [vk::constant_id(3)] const uint QROWS = 16;
-// Threads per column set: 16 (one accumulator each) or 8 (two each). Result-preserving; chosen by speed.
+// Threads per column set: 16, 8 or 32 (paired). Result-preserving; chosen by speed.
 [vk::constant_id(4)] const uint QTPC = 16;
 
 static const uint THREADS = 256;
@@ -30,6 +34,8 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     uint lid = local.x;
     GemmProblem pr = gemmBatchProblem(group.z);
     uint m = min(p.m, QROWS), lane = lid % QTPC;
+    // QTPC = 32 adds a unit's terms in thread lane < 16; else every thread holds its accumulators
+    uint holders = QTPC == 32 ? 16 : QTPC;
     uint col0 = group.x * (THREADS / QTPC * CPT) + lid / QTPC * CPT;
     // acc holds accumulator `lane`, acc8 (QTPC = 8 only) accumulator lane + 8: separate arrays, never indexed at run time
     float acc[MAXM][CPT], acc8[MAXM][CPT];
@@ -47,9 +53,13 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         uint units = p.k / QUNIT;
         uint rows[CPT];
         [ForceUnroll] for (uint cc = 0; cc < CPT; cc++) rows[cc] = min(col0 + cc, p.n - 1);
-        for (uint bl = lane; bl < units; bl += QTPC)
+        // Every thread of a column set takes each step together (QTPC = 32 shuffles); a unit past the end is computed
+        // from the last unit and never added
+        for (uint b0 = 0; b0 < units; b0 += QTPC)
         {
-            bool high = (bl % ACCUMULATORS) >= QTPC;   // accumulator lane + 8 (QTPC = 8 only)
+            uint bl = b0 + lane;
+            bool valid = bl < units, high = (bl % ACCUMULATORS) >= QTPC;   // high: accumulator lane + 8 (QTPC = 8 only)
+            bl = min(bl, units - 1);
             float2 sc[CPT];
             [ForceUnroll]
             for (uint cc = 0; cc < CPT; cc++) sc[cc] = unitScale(rows[cc], bl);
@@ -91,8 +101,24 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
                 [ForceUnroll]
                 for (uint cc = 0; cc < CPT; cc++)
                 {
-                    if (high) acc8[i][cc] = addTerms(acc8[i][cc], s[i][cc], s2[i][cc], sumA[i], sc[cc]);
-                    else acc[i][cc] = addTerms(acc[i][cc], s[i][cc], s2[i][cc], sumA[i], sc[cc]);
+                    // The unit's terms, as addTerms adds them: t1 is Q6K's second sub-block (else unused)
+                    float t0 = QFORMAT == QF_Q6K ? blockTerm(s[i][cc], 0.0f, sc[cc].x, 0.0f) : blockTerm(s[i][cc], sumA[i], sc[cc].x, sc[cc].y);
+                    float t1 = QFORMAT == QF_Q6K ? blockTerm(s2[i][cc], 0.0f, sc[cc].y, 0.0f) : 0.0f;
+                    if (QTPC == 32)
+                    {
+                        uint partner = (lane + 16) & 31;
+                        float o0 = WaveReadLaneAt(t0, partner), o1 = WaveReadLaneAt(t1, partner);
+                        if (lane < 16)
+                        {
+                            if (valid) acc[i][cc] = addUnitTerms(acc[i][cc], t0, t1);
+                            if (b0 + lane + 16 < units) acc[i][cc] = addUnitTerms(acc[i][cc], o0, o1);
+                        }
+                    }
+                    else if (valid)
+                    {
+                        if (high) acc8[i][cc] = addUnitTerms(acc8[i][cc], t0, t1);
+                        else acc[i][cc] = addUnitTerms(acc[i][cc], t0, t1);
+                    }
                 }
             }
         }
@@ -103,7 +129,7 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         // The tree's stride-8 step: within the thread when QTPC = 8, else across threads below
         [ForceUnroll]
         for (uint cc = 0; cc < CPT; cc++) red[cc][lid] = QTPC == 8 ? acc[i][cc] + acc8[i][cc] : acc[i][cc];
-        for (uint w = QTPC / 2; w > 0; w /= 2)
+        for (uint w = holders / 2; w > 0; w /= 2)
         {
             GroupMemoryBarrierWithGroupSync();
             if (lane < w)
