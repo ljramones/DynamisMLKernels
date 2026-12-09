@@ -15,6 +15,8 @@ static const uint PARAM_VECTORS = N * K / 32;  // 32 nibble codes per uint4
 static const uint ACCUMULATORS = 16;
 // Threads per up/gate pair: 16, 8 or 32 (paired); result-preserving, chosen by speed
 [vk::constant_id(4)] const uint TPC = 16;
+// TPC = 32 only: 1 shuffles a step's terms at the start of the next step and adds them at its end (same order)
+[vk::constant_id(5)] const uint PIPE = 0;
 static const uint THREADS = 256;
 groupshared float2 partial[THREADS];
 
@@ -38,8 +40,11 @@ void gemm_q4k_fused_up_gate(uint3 group : SV_GroupID, uint3 local : SV_GroupThre
     uint lid = local.x, lane = lid % TPC;
     uint column = group.x * (THREADS / TPC) + lid / TPC;
     float2 acc = 0.0f, acc8 = 0.0f;
+    bool pipelined = TPC == 32 && PIPE != 0;
+    float2 prev = 0.0f, other = 0.0f;
     for (uint unit = lane; unit < K / 32; unit += TPC)
     {
+        if (pipelined && unit >= TPC) other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
         uint address = column * (K / 32) + unit;
         uint4 upCodes = upWeights[address], gateCodes = gateWeights[address];
         uint params = PARAM_VECTORS + address / 8;
@@ -63,14 +68,24 @@ void gemm_q4k_fused_up_gate(uint3 group : SV_GroupID, uint3 local : SV_GroupThre
         float2 scaled = float2(upScale.x, gateScale.x) * dotPair;
         float2 correction = float2(upScale.y, gateScale.y) * sumA;
         float2 term = scaled - correction;
-        if (TPC == 32)
+        if (pipelined)
+        {
+            if (unit >= TPC && lane < 16) acc = (acc + prev) + other;
+            prev = term;
+        }
+        else if (TPC == 32)
         {
             // K / 32 = 128 units, a multiple of 32: every thread has a unit at every step
-            float2 other = float2(WaveReadLaneAt(term.x, (lane + 16) & 31), WaveReadLaneAt(term.y, (lane + 16) & 31));
-            if (lane < 16) acc = (acc + term) + other;
+            float2 next = float2(WaveReadLaneAt(term.x, (lane + 16) & 31), WaveReadLaneAt(term.y, (lane + 16) & 31));
+            if (lane < 16) acc = (acc + term) + next;
         }
         else if ((unit % ACCUMULATORS) >= TPC) acc8 = acc8 + term;
         else acc = acc + term;
+    }
+    if (pipelined)
+    {
+        other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
+        if (lane < 16) acc = (acc + prev) + other;
     }
     // The tree's stride-8 step: within the thread when TPC = 8, else across threads below
     partial[lid] = TPC == 8 ? acc + acc8 : acc;

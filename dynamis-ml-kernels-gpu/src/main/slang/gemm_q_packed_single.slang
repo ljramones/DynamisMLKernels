@@ -35,6 +35,8 @@ static const uint PARAM_BYTES_AT = LOW_BYTES + (FORMAT == 6 ? N * K / 4 : 0);
 static const uint SIMD_WIDTH = 32, GROUP_THREADS = 64, ACCUMULATORS = 16;
 // Threads per output: 16, 8 or 32 (paired); result-preserving, chosen by speed
 [vk::constant_id(4)] const uint TPC = 16;
+// TPC = 32 only: 1 shuffles a step's terms at the start of the next step and adds them at its end (same order)
+[vk::constant_id(5)] const uint PIPE = 0;
 
 float readHalf(uint x) { return f16tof32(x & 65535); }
 
@@ -133,7 +135,10 @@ void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     uint row = group.x * (GROUP_THREADS / TPC) + thread.x / TPC;
     // acc is accumulator `lane`; acc8 (TPC = 8 only) accumulator lane + 8
     float acc = 0.0f, acc8 = 0.0f;
+    bool pipelined = TPC == 32 && PIPE != 0;
+    float2 prev = 0.0f, other = 0.0f;
     for (uint unit=lane; unit<UNITS; unit+=TPC) {
+        if (pipelined && unit >= TPC) other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
 #if defined(KV_PROJECTION) && FORMAT == 4
         uint4 a0 = activationWords(4*unit), a1 = activationWords(4*unit+1), a2 = activationWords(4*unit+2), a3 = activationWords(4*unit+3);
 #else
@@ -147,13 +152,21 @@ void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         sumA = activationSum8(a3, sumA);
 #endif
         float2 t = unitTerms(row, unit, a0, a1, a2, a3, sumA);
-        if (TPC == 32) {
+        if (pipelined) {
+            if (unit >= TPC && lane < 16) acc = addUnit(addUnit(acc, prev), other);
+            prev = t;
+        }
+        else if (TPC == 32) {
             // UNITS is a multiple of 32: every thread has a unit at every step
             float2 other = float2(WaveReadLaneAt(t.x, (lane + 16) & 31), WaveReadLaneAt(t.y, (lane + 16) & 31));
             if (lane < 16) acc = addUnit(addUnit(acc, t), other);
         }
         else if ((unit % ACCUMULATORS) >= TPC) acc8 = addUnit(acc8, t);
         else acc = addUnit(acc, t);
+    }
+    if (pipelined) {
+        other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
+        if (lane < 16) acc = addUnit(addUnit(acc, prev), other);
     }
     // The tree over the 16 accumulators; thread t < w ends each step with its node (threads past it hold values that
     // are never read)

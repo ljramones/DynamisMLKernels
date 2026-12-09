@@ -142,10 +142,14 @@ class QuantizedOrderCheckProbe {
         var report = new StringBuilder("# C2.1 kernels against EMU_L16\n\n| Weight | Kernel | Threads per output | Outputs | Differing |\n|---|---|---:|---:|---:|\n");
         long differing = 0;
         int saved = QuantizedGemm.skinnyThreads, savedPacked = QuantizedGemm.packedThreads, savedFused = QuantizedGemm.fusedThreads;
+        boolean savedPipe = QuantizedGemm.pairedPipelined;
         try {
             Map<String, float[][]> emulated = new LinkedHashMap<>();
             for (var g : groups) emulated.put(g.name(), emulate(g.matrix(), g.packed(), g.rows(), 16, false));
-            for (int threads : new int[] {16, 8, 32}) {
+            // 16, 8, 32 (paired), and 33 standing for 32 paired with the pipelined shuffle
+            for (int mapping : new int[] {16, 8, 32, 33}) {
+                int threads = Math.min(mapping, 32);
+                QuantizedGemm.pairedPipelined = mapping == 33;
                 QuantizedGemm.skinnyThreads = threads;
                 QuantizedGemm.packedThreads = threads;
                 QuantizedGemm.fusedThreads = threads;
@@ -158,7 +162,7 @@ class QuantizedOrderCheckProbe {
                     bad += differing(run(QuantizedGemm.Algorithm.SKINNY, w, g.packed(), Arrays.copyOf(g.rows(), 4)), want, 0);
                     for (int i = 0; i < m; i++)
                         bad += differing(run(QuantizedGemm.Algorithm.SKINNY, w, g.packed(), new short[][] {g.rows()[i]}), want, i);
-                    report.append(String.format("| %s | SKINNY m = %d, 4, 1 | %d | %d | %d |%n", g.name(), m, threads, (long) (m + 4 + m) * n, bad));
+                    report.append(String.format("| %s | SKINNY m = %d, 4, 1 | %s | %d | %d |%n", g.name(), m, label(mapping), (long) (m + 4 + m) * n, bad));
                     differing += bad;
                     boolean kv = n == 1024 && w.cols() == 4096, down = n == 4096 && w.cols() == 14336;
                     if (kv || down) {
@@ -168,7 +172,7 @@ class QuantizedOrderCheckProbe {
                             for (int j = 0; j < n; j++)
                                 if (got[j] != Float.floatToFloat16(want[i][j] + 0f)) packedBad++;
                         }
-                        report.append(String.format("| %s | packed %s | %d | %d | %d |%n", g.name(), kv ? "K/V" : "down", threads, (long) m * n, packedBad));
+                        report.append(String.format("| %s | packed %s | %s | %d | %d |%n", g.name(), kv ? "K/V" : "down", label(mapping), (long) m * n, packedBad));
                         differing += packedBad;
                     }
                     if (g.name().endsWith("ffn_up.weight")) {
@@ -182,16 +186,17 @@ class QuantizedOrderCheckProbe {
                                 if (got[1][j] != got[2][j]) fusedBad++;                            // fused against up + SwiGLU gate
                             }
                         }
-                        report.append(String.format("| %s + gate | fused up/gate | %d | %d | %d |%n", g.name(), threads, 2L * m * n, fusedBad));
+                        report.append(String.format("| %s + gate | fused up/gate | %s | %d | %d |%n", g.name(), label(mapping), 2L * m * n, fusedBad));
                         differing += fusedBad;
                     }
                 }
-                System.out.println("threads per output " + threads + ": " + differing + " differing so far");
+                System.out.println("mapping " + label(mapping) + ": " + differing + " differing so far");
             }
         } finally {
             QuantizedGemm.skinnyThreads = saved;
             QuantizedGemm.packedThreads = savedPacked;
             QuantizedGemm.fusedThreads = savedFused;
+            QuantizedGemm.pairedPipelined = savedPipe;
         }
         report.append("\nTotal differing: ").append(differing).append('\n');
         Path out = Path.of("target/order-check");
@@ -200,6 +205,8 @@ class QuantizedOrderCheckProbe {
         System.out.println(report);
         org.junit.jupiter.api.Assertions.assertEquals(0, differing, "every C2.1 kernel must equal EMU_L16 bit for bit");
     }
+
+    static String label(int mapping) { return mapping == 33 ? "32 paired, pipelined" : mapping == 32 ? "32 paired" : mapping + " x " + 16 / mapping; }
 
     static long differing(float[][] got, float[][] want, int firstRow) {
         long bad = 0;
