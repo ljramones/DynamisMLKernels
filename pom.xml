@@ -9,7 +9,7 @@
         <relativePath/>
     </parent>
     <artifactId>dynamis-ml-kernels-parent</artifactId>
-    <version>0.1.0</version>
+    <version>0.1.1</version>
     <packaging>pom</packaging>
     <name>DynamisMLKernels</name>
     <description>CPU and GPU kernels for neural network training and LLM inference, shared by NNJava and ExpressoInference</description>
@@ -34,7 +34,7 @@
         <vectrix.classifier></vectrix.classifier>
         <nn.jvm.args></nn.jvm.args>
         <junit.version>5.11.0</junit.version>
-        <project.build.outputTimestamp>2026-12-08T00:00:00Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-09T00:00:00Z</project.build.outputTimestamp>
     </properties>
     <modules>
         <module>dynamis-ml-kernels-cpu</module>
