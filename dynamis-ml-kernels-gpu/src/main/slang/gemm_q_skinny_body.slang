@@ -3,19 +3,23 @@
 // gemm_q_skinny[_bf16][_h].slang; specialized per format, block size and rows (QROWS: 1, 4 or 16, the most rows of A
 // it computes, so a decode step holds one row of accumulators, not sixteen).
 //
-// The order is fixed (QuantizedGemm.reference with SKINNY): the units of a row of W (blocks; 32 elements of a K
-// format) are dealt to 32 lanes (unit u to lane u % 32); each lane takes its units in order, each unit's s = sum a q in
-// order of k, and adds its term (gemm_q_common.slang) to its total; then the lanes combine in a fixed tree (lane t
-// takes lane t + w, w = 16 .. 1).
-// A group of 256 threads computes 16 columns: 8 sets of 32 lanes, each thread 2 columns, so one read of A serves both.
+// The order is fixed (contract v2 C2.1; QuantizedGemm.reference with SKINNY): the units of a row of W (blocks; 32
+// elements of a K format) go to 16 accumulators (unit u to accumulator u % 16); each accumulator takes its units in
+// order, each unit's s = sum a q in order of k, and adds its term (gemm_q_common.slang); then the accumulators combine
+// in a fixed tree (accumulator a takes a + w, w = 8, 4, 2, 1).
+// The thread mapping is not part of the order: QTPC threads serve one column set, thread t holding accumulators t and,
+// with QTPC = 8, t + 8 (combined first, which is the tree's stride-8 step). A group of 256 threads computes
+// 256 / QTPC * 2 columns, each thread 2 columns, so one read of A serves both.
 #include "gemm_q_common.slang"
 
 [vk::constant_id(3)] const uint QROWS = 16;
+// Threads per column set: 16 (one accumulator each) or 8 (two each). Result-preserving; chosen by speed.
+[vk::constant_id(4)] const uint QTPC = 16;
 
 static const uint THREADS = 256;
 static const uint MAXM = 16;
 static const uint CPT = 2;
-static const uint LANES = 32;
+static const uint ACCUMULATORS = 16;
 
 groupshared float red[CPT][THREADS];
 
@@ -25,22 +29,27 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     uint lid = local.x;
     GemmProblem pr = gemmBatchProblem(group.z);
-    uint m = min(p.m, QROWS), lane = lid % LANES;
-    uint col0 = group.x * (THREADS / LANES * CPT) + lid / LANES * CPT;
-    float acc[MAXM][CPT];
+    uint m = min(p.m, QROWS), lane = lid % QTPC;
+    uint col0 = group.x * (THREADS / QTPC * CPT) + lid / QTPC * CPT;
+    // acc holds accumulator `lane`, acc8 (QTPC = 8 only) accumulator lane + 8: separate arrays, never indexed at run time
+    float acc[MAXM][CPT], acc8[MAXM][CPT];
     [ForceUnroll]
     for (uint i = 0; i < MAXM; i++)
         [ForceUnroll]
         for (uint cc = 0; cc < CPT; cc++)
+        {
             acc[i][cc] = 0.0f;
+            acc8[i][cc] = 0.0f;
+        }
 
     if (col0 < p.n)
     {
         uint units = p.k / QUNIT;
         uint rows[CPT];
         [ForceUnroll] for (uint cc = 0; cc < CPT; cc++) rows[cc] = min(col0 + cc, p.n - 1);
-        for (uint bl = lane; bl < units; bl += LANES)
+        for (uint bl = lane; bl < units; bl += QTPC)
         {
+            bool high = (bl % ACCUMULATORS) >= QTPC;   // accumulator lane + 8 (QTPC = 8 only)
             float2 sc[CPT];
             [ForceUnroll]
             for (uint cc = 0; cc < CPT; cc++) sc[cc] = unitScale(rows[cc], bl);
@@ -80,16 +89,21 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
             {
                 if (i >= m) break;
                 [ForceUnroll]
-                for (uint cc = 0; cc < CPT; cc++) acc[i][cc] = addTerms(acc[i][cc], s[i][cc], s2[i][cc], sumA[i], sc[cc]);
+                for (uint cc = 0; cc < CPT; cc++)
+                {
+                    if (high) acc8[i][cc] = addTerms(acc8[i][cc], s[i][cc], s2[i][cc], sumA[i], sc[cc]);
+                    else acc[i][cc] = addTerms(acc[i][cc], s[i][cc], s2[i][cc], sumA[i], sc[cc]);
+                }
             }
         }
     }
 
     for (uint i = 0; i < m; i++)
     {
+        // The tree's stride-8 step: within the thread when QTPC = 8, else across threads below
         [ForceUnroll]
-        for (uint cc = 0; cc < CPT; cc++) red[cc][lid] = acc[i][cc];
-        for (uint w = LANES / 2; w > 0; w /= 2)
+        for (uint cc = 0; cc < CPT; cc++) red[cc][lid] = QTPC == 8 ? acc[i][cc] + acc8[i][cc] : acc[i][cc];
+        for (uint w = QTPC / 2; w > 0; w /= 2)
         {
             GroupMemoryBarrierWithGroupSync();
             if (lane < w)

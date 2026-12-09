@@ -4,6 +4,8 @@
 #include <metal_math>
 #include <metal_texture>
 using namespace metal;
+constant uint fc_TPC_0 [[function_constant(4)]];
+constant uint TPC_0 = is_function_constant_defined(fc_TPC_0) ? fc_TPC_0 : 16U;
 struct KernelContext_0
 {
     uint device* activations_0;
@@ -81,34 +83,41 @@ float contribute_0(uint row_0, uint unit_0, uint4 a0_0, uint4 a1_0, uint4 a2_0, 
     (&kernelContext_3)->weights_0 = weights_1;
     (&kernelContext_3)->output_0 = output_1;
     uint _S9 = group_0.x;
-    bool _S10;
-    if(_S9 >= 512U)
+    uint _S10 = 64U / TPC_0;
+    uint _S11 = 1024U / _S10;
+    bool _S12;
+    if(_S9 >= _S11)
     {
-        _S10 = true;
+        _S12 = true;
     }
     else
     {
-        _S10 = (group_0.y) != 0U;
+        _S12 = (group_0.y) != 0U;
     }
-    if(_S10)
+    if(_S12)
     {
-        _S10 = true;
+        _S12 = true;
     }
     else
     {
-        _S10 = (group_0.z) != 0U;
+        _S12 = (group_0.z) != 0U;
     }
-    if(_S10)
+    if(_S12)
     {
         return;
     }
-    uint _S11 = thread_0.x;
-    uint lane_0 = _S11 & 31U;
-    uint row_1 = _S9 * 2U + _S11 / 32U;
+    uint _S13 = thread_0.x;
+    uint lane_0 = _S13 % TPC_0;
+    uint _S14 = 64U / TPC_0;
+    uint _S15 = _S9 * _S14;
+    uint _S16 = _S13 / TPC_0;
+    uint row_1 = _S15 + _S16;
+    float acc8_0 = 0.0;
     float acc_1 = 0.0;
     uint unit_1 = lane_0;
     for(;;)
     {
+        uint unit_2 = unit_1 + TPC_0;
         if(unit_1 < 128U)
         {
         }
@@ -116,29 +125,46 @@ float contribute_0(uint row_0, uint unit_0, uint4 a0_0, uint4 a1_0, uint4 a2_0, 
         {
             break;
         }
-        uint _S12 = 4U * unit_1;
-        uint4 _S13 = activationWords_0(_S12, &kernelContext_3);
-        uint4 _S14 = activationWords_0(_S12 + 1U, &kernelContext_3);
-        uint4 _S15 = activationWords_0(_S12 + 2U, &kernelContext_3);
-        uint4 _S16 = activationWords_0(_S12 + 3U, &kernelContext_3);
-        float _S17 = contribute_0(row_1, unit_1, _S13, _S14, _S15, _S16, activationSum8_0(_S16, activationSum8_0(_S15, activationSum8_0(_S14, activationSum8_0(_S13, 0.0)))), acc_1, &kernelContext_3);
-        uint unit_2 = unit_1 + 32U;
-        acc_1 = _S17;
+        uint _S17 = 4U * unit_1;
+        uint4 _S18 = activationWords_0(_S17, &kernelContext_3);
+        uint4 _S19 = activationWords_0(_S17 + 1U, &kernelContext_3);
+        uint4 _S20 = activationWords_0(_S17 + 2U, &kernelContext_3);
+        uint4 _S21 = activationWords_0(_S17 + 3U, &kernelContext_3);
+        float sumA_1 = activationSum8_0(_S21, activationSum8_0(_S20, activationSum8_0(_S19, activationSum8_0(_S18, 0.0))));
+        if((unit_1 % 16U) >= TPC_0)
+        {
+            float _S22 = contribute_0(row_1, unit_1, _S18, _S19, _S20, _S21, sumA_1, acc8_0, &kernelContext_3);
+            acc8_0 = _S22;
+        }
+        else
+        {
+            float _S23 = contribute_0(row_1, unit_1, _S18, _S19, _S20, _S21, sumA_1, acc_1, &kernelContext_3);
+            acc_1 = _S23;
+        }
         unit_1 = unit_2;
     }
-    float _S18 = (simd_shuffle((acc_1), ushort((int((lane_0 + 16U) & 31U)))));
-    float acc_2 = acc_1 + _S18;
-    float _S19 = (simd_shuffle((acc_2), ushort((int((lane_0 + 8U) & 31U)))));
-    float acc_3 = acc_2 + _S19;
-    float _S20 = (simd_shuffle((acc_3), ushort((int((lane_0 + 4U) & 31U)))));
-    float acc_4 = acc_3 + _S20;
-    float _S21 = (simd_shuffle((acc_4), ushort((int((lane_0 + 2U) & 31U)))));
-    float acc_5 = acc_4 + _S21;
-    float _S22 = (simd_shuffle((acc_5), ushort((int((lane_0 + 1U) & 31U)))));
-    float acc_6 = acc_5 + _S22;
+    uint base_0 = (_S13 & 31U) - lane_0;
+    if(TPC_0 == 16U)
+    {
+        float _S24 = (simd_shuffle((acc_1), ushort((int(base_0 + ((lane_0 + 8U) & 15U))))));
+        acc_1 = acc_1 + _S24;
+    }
+    else
+    {
+        acc_1 = acc_1 + acc8_0;
+    }
+    uint _S25 = (lane_0 + 4U) % TPC_0;
+    float _S26 = (simd_shuffle((acc_1), ushort((int(base_0 + _S25)))));
+    float acc_2 = acc_1 + _S26;
+    uint _S27 = (lane_0 + 2U) % TPC_0;
+    float _S28 = (simd_shuffle((acc_2), ushort((int(base_0 + _S27)))));
+    float acc_3 = acc_2 + _S28;
+    uint _S29 = (lane_0 + 1U) % TPC_0;
+    float _S30 = (simd_shuffle((acc_3), ushort((int(base_0 + _S29)))));
+    float acc_4 = acc_3 + _S30;
     if(lane_0 == 0U)
     {
-        *((&kernelContext_3)->output_0+row_1) = half(acc_6);
+        *((&kernelContext_3)->output_0+row_1) = half(acc_4);
     }
     return;
 }

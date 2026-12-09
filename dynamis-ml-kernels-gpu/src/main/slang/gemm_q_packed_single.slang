@@ -1,4 +1,6 @@
-// One output per SIMD group. Preserve SKINNY lane ownership and its fixed FP32 reduction tree.
+// TPC threads per output, in the SKINNY order (contract v2 C2.1): unit u goes to accumulator u % 16, each accumulator
+// takes its units in order, then a fixed FP32 tree at strides 8, 4, 2, 1. TPC = 16 holds one accumulator per thread;
+// TPC = 8 holds accumulators t and t + 8 in thread t and adds them first (the stride-8 step). Same bits either way.
 // Down adds the FP16 residual. K/V write the plain FP16 projection result.
 #if defined(KV_PROJECTION) && FORMAT == 4
 [[vk::binding(0,0)]] StructuredBuffer<uint> activations;
@@ -28,7 +30,9 @@ static const uint K = 14336, N = 4096, UNITS = K / 32;
 #endif
 static const uint LOW_BYTES = N * K / 2;
 static const uint PARAM_BYTES_AT = LOW_BYTES + (FORMAT == 6 ? N * K / 4 : 0);
-static const uint SIMD_WIDTH = 32, GROUP_THREADS = 64;
+static const uint SIMD_WIDTH = 32, GROUP_THREADS = 64, ACCUMULATORS = 16;
+// Threads per output: 16 or 8 (result-preserving; chosen by speed)
+[vk::constant_id(4)] const uint TPC = 16;
 
 float readHalf(uint x) { return f16tof32(x & 65535); }
 
@@ -113,11 +117,12 @@ float contribute(uint row, uint unit, uint4 a0, uint4 a1, uint4 a2, uint4 a3, fl
 [numthreads(64,1,1)]
 void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     // A replay can request more groups than this fixed matrix occupies.
-    if (group.x >= N / (GROUP_THREADS / SIMD_WIDTH) || group.y != 0 || group.z != 0) return;
-    uint lane = thread.x & 31;
-    uint row = group.x * (GROUP_THREADS / SIMD_WIDTH) + thread.x / SIMD_WIDTH;
-    float acc = 0.0f;
-    for (uint unit=lane; unit<UNITS; unit+=SIMD_WIDTH) {
+    if (group.x >= N / (GROUP_THREADS / TPC) || group.y != 0 || group.z != 0) return;
+    uint lane = thread.x % TPC;
+    uint row = group.x * (GROUP_THREADS / TPC) + thread.x / TPC;
+    // acc is accumulator `lane`; acc8 (TPC = 8 only) accumulator lane + 8
+    float acc = 0.0f, acc8 = 0.0f;
+    for (uint unit=lane; unit<UNITS; unit+=TPC) {
 #if defined(KV_PROJECTION) && FORMAT == 4
         uint4 a0 = activationWords(4*unit), a1 = activationWords(4*unit+1), a2 = activationWords(4*unit+2), a3 = activationWords(4*unit+3);
 #else
@@ -130,13 +135,16 @@ void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         sumA = activationSum8(a2, sumA);
         sumA = activationSum8(a3, sumA);
 #endif
-        acc = contribute(row, unit, a0, a1, a2, a3, sumA, acc);
+        if ((unit % ACCUMULATORS) >= TPC) acc8 = contribute(row, unit, a0, a1, a2, a3, sumA, acc8);
+        else acc = contribute(row, unit, a0, a1, a2, a3, sumA, acc);
     }
-    acc = acc + WaveReadLaneAt(acc, (lane + 16) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 8) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 4) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 2) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 1) & 31);
+    // The tree; thread t < w ends each step with its node (threads past it hold values that are never read)
+    uint base = (thread.x & (SIMD_WIDTH - 1)) - lane;
+    if (TPC == 16) acc = acc + WaveReadLaneAt(acc, base + ((lane + 8) & 15));
+    else acc = acc + acc8;
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 4) % TPC));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 2) % TPC));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 1) % TPC));
     if (lane == 0) {
 #if defined(KV_PROJECTION)
         output[row] = half(acc);

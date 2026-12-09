@@ -6,6 +6,8 @@
 using namespace metal;
 constant uint fc_QFORMAT_0 [[function_constant(1)]];
 constant uint QFORMAT_0 = is_function_constant_defined(fc_QFORMAT_0) ? fc_QFORMAT_0 : 0U;
+constant uint fc_QTPC_0 [[function_constant(4)]];
+constant uint QTPC_0 = is_function_constant_defined(fc_QTPC_0) ? fc_QTPC_0 : 16U;
 struct GemmProblem_0
 {
     uint m_0;
@@ -608,48 +610,85 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
     uint lid_0 = local_0.x;
     GemmProblem_0 _S54 = gemmBatchProblem_0(group_0.z, &kernelContext_14);
     uint _S55 = min((&kernelContext_14)->p_0->m_1, QROWS_0);
-    uint lane_0 = lid_0 % 32U;
-    uint col0_0 = group_0.x * 16U + lid_0 / 32U * 2U;
+    uint lane_0 = lid_0 % QTPC_0;
+    uint _S56 = group_0.x;
+    uint _S57 = 256U / QTPC_0;
+    uint _S58 = _S56 * (_S57 * 2U);
+    uint _S59 = lid_0 / QTPC_0;
+    uint col0_0 = _S58 + _S59 * 2U;
     thread array<array<float, int(2)>, int(16)> acc_2;
     acc_2[0U][0U] = 0.0;
+    thread array<array<float, int(2)>, int(16)> acc8_0;
+    acc8_0[0U][0U] = 0.0;
     acc_2[0U][1U] = 0.0;
+    acc8_0[0U][1U] = 0.0;
     acc_2[1U][0U] = 0.0;
+    acc8_0[1U][0U] = 0.0;
     acc_2[1U][1U] = 0.0;
+    acc8_0[1U][1U] = 0.0;
     acc_2[2U][0U] = 0.0;
+    acc8_0[2U][0U] = 0.0;
     acc_2[2U][1U] = 0.0;
+    acc8_0[2U][1U] = 0.0;
     acc_2[3U][0U] = 0.0;
+    acc8_0[3U][0U] = 0.0;
     acc_2[3U][1U] = 0.0;
+    acc8_0[3U][1U] = 0.0;
     acc_2[4U][0U] = 0.0;
+    acc8_0[4U][0U] = 0.0;
     acc_2[4U][1U] = 0.0;
+    acc8_0[4U][1U] = 0.0;
     acc_2[5U][0U] = 0.0;
+    acc8_0[5U][0U] = 0.0;
     acc_2[5U][1U] = 0.0;
+    acc8_0[5U][1U] = 0.0;
     acc_2[6U][0U] = 0.0;
+    acc8_0[6U][0U] = 0.0;
     acc_2[6U][1U] = 0.0;
+    acc8_0[6U][1U] = 0.0;
     acc_2[7U][0U] = 0.0;
+    acc8_0[7U][0U] = 0.0;
     acc_2[7U][1U] = 0.0;
+    acc8_0[7U][1U] = 0.0;
     acc_2[8U][0U] = 0.0;
+    acc8_0[8U][0U] = 0.0;
     acc_2[8U][1U] = 0.0;
+    acc8_0[8U][1U] = 0.0;
     acc_2[9U][0U] = 0.0;
+    acc8_0[9U][0U] = 0.0;
     acc_2[9U][1U] = 0.0;
+    acc8_0[9U][1U] = 0.0;
     acc_2[10U][0U] = 0.0;
+    acc8_0[10U][0U] = 0.0;
     acc_2[10U][1U] = 0.0;
+    acc8_0[10U][1U] = 0.0;
     acc_2[11U][0U] = 0.0;
+    acc8_0[11U][0U] = 0.0;
     acc_2[11U][1U] = 0.0;
+    acc8_0[11U][1U] = 0.0;
     acc_2[12U][0U] = 0.0;
+    acc8_0[12U][0U] = 0.0;
     acc_2[12U][1U] = 0.0;
+    acc8_0[12U][1U] = 0.0;
     acc_2[13U][0U] = 0.0;
+    acc8_0[13U][0U] = 0.0;
     acc_2[13U][1U] = 0.0;
+    acc8_0[13U][1U] = 0.0;
     acc_2[14U][0U] = 0.0;
+    acc8_0[14U][0U] = 0.0;
     acc_2[14U][1U] = 0.0;
+    acc8_0[14U][1U] = 0.0;
     acc_2[15U][0U] = 0.0;
+    acc8_0[15U][0U] = 0.0;
     acc_2[15U][1U] = 0.0;
+    acc8_0[15U][1U] = 0.0;
     uint i_2;
     uint w_11;
     if(col0_0 < ((&kernelContext_14)->p_0->n_1))
     {
-        uint _S56 = (&kernelContext_14)->p_0->k_1;
-        bool _S57 = QFORMAT_0 >= 3U;
-        if(_S57)
+        uint _S60 = (&kernelContext_14)->p_0->k_1;
+        bool _S61 = QFORMAT_0 >= 3U;
+        if(_S61)
         {
             i_2 = 32U;
         }
@@ -657,26 +696,23 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
         {
             i_2 = QBLOCK_0;
         }
-        uint _S58 = _S56 / i_2;
+        uint _S62 = _S60 / i_2;
         thread array<uint, int(2)> rows_0;
         rows_0[0U] = min(col0_0, (&kernelContext_14)->p_0->n_1 - 1U);
         rows_0[1U] = min(col0_0 + 1U, (&kernelContext_14)->p_0->n_1 - 1U);
         i_2 = lane_0;
         for(;;)
         {
-            if(i_2 < _S58)
+            uint bl_1 = i_2 + QTPC_0;
+            if(i_2 < _S62)
             {
             }
             else
             {
                 break;
             }
+            bool _S63 = (i_2 % 16U) >= QTPC_0;
             thread array<float2, int(2)> sc_4;
-            int _S59;
-            int _S60;
-            int _S61;
-            int _S62;
-            int _S63;
             int _S64;
             int _S65;
             int _S66;
@@ -704,10 +740,15 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
             int _S88;
             int _S89;
             int _S90;
-            float2 _S91 = unitScale_0(rows_0[0U], i_2, &kernelContext_14);
-            sc_4[0U] = _S91;
-            float2 _S92 = unitScale_0(rows_0[1U], i_2, &kernelContext_14);
-            sc_4[1U] = _S92;
+            int _S91;
+            int _S92;
+            int _S93;
+            int _S94;
+            int _S95;
+            float2 _S96 = unitScale_0(rows_0[0U], i_2, &kernelContext_14);
+            sc_4[0U] = _S96;
+            float2 _S97 = unitScale_0(rows_0[1U], i_2, &kernelContext_14);
+            sc_4[1U] = _S97;
             thread array<float, int(16)> sumA_2;
             sumA_2[0U] = 0.0;
             thread array<array<float, int(2)>, int(16)> s_2;
@@ -794,51 +835,46 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
             w_11 = 0U;
             for(;;)
             {
-                uint _S93;
-                if(_S57)
+                uint _S98;
+                if(_S61)
                 {
-                    _S93 = 32U;
+                    _S98 = 32U;
                 }
                 else
                 {
-                    _S93 = QBLOCK_0;
+                    _S98 = QBLOCK_0;
                 }
-                if(w_11 < _S93)
+                if(w_11 < _S98)
                 {
                 }
                 else
                 {
                     break;
                 }
-                uint _S94;
-                if(_S57)
+                uint _S99;
+                if(_S61)
                 {
-                    _S94 = 32U;
+                    _S99 = 32U;
                 }
                 else
                 {
-                    _S94 = QBLOCK_0;
+                    _S99 = QBLOCK_0;
                 }
-                uint _S95 = i_2 * _S94 + w_11;
-                bool _S96;
+                uint _S100 = i_2 * _S99 + w_11;
+                bool _S101;
                 if(QFORMAT_0 == 5U)
                 {
-                    _S96 = w_11 >= 16U;
+                    _S101 = w_11 >= 16U;
                 }
                 else
                 {
-                    _S96 = false;
+                    _S101 = false;
                 }
                 thread array<array<float, int(8)>, int(2)> q_3;
-                load8Codes_0(rows_0[0U], _S95, &q_3[0U], &kernelContext_14);
-                load8Codes_0(rows_0[1U], _S95, &q_3[1U], &kernelContext_14);
+                load8Codes_0(rows_0[0U], _S100, &q_3[0U], &kernelContext_14);
+                load8Codes_0(rows_0[1U], _S100, &q_3[1U], &kernelContext_14);
                 for(;;)
                 {
-                    bool _S97;
-                    bool _S98;
-                    bool _S99;
-                    bool _S100;
-                    bool _S101;
                     bool _S102;
                     bool _S103;
                     bool _S104;
@@ -850,40 +886,45 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     bool _S110;
                     bool _S111;
                     bool _S112;
-                    uint _S113;
+                    bool _S113;
+                    bool _S114;
+                    bool _S115;
+                    bool _S116;
+                    bool _S117;
+                    uint _S118;
                     for(;;)
                     {
                         for(;;)
                         {
                             if(0U >= _S55)
                             {
-                                _S90 = int(2);
-                                _S113 = 0U;
+                                _S95 = int(2);
+                                _S118 = 0U;
                                 break;
                             }
                             thread array<float, int(8)> av_0;
-                            load8A_0(_S54.baseA_0 + _S95, &av_0, &kernelContext_14);
+                            load8A_0(_S54.baseA_0 + _S100, &av_0, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[0U], q_3[0U][0U], s2_1[0U][0U]);
                             }
@@ -891,7 +932,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[0U], q_3[0U][0U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[0U], q_3[1U][0U], s2_1[0U][1U]);
                             }
@@ -901,25 +942,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[1U], q_3[0U][1U], s2_1[0U][0U]);
                             }
@@ -927,7 +968,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[1U], q_3[0U][1U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[1U], q_3[1U][1U], s2_1[0U][1U]);
                             }
@@ -937,25 +978,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[2U], q_3[0U][2U], s2_1[0U][0U]);
                             }
@@ -963,7 +1004,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[2U], q_3[0U][2U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[2U], q_3[1U][2U], s2_1[0U][1U]);
                             }
@@ -973,25 +1014,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[3U], q_3[0U][3U], s2_1[0U][0U]);
                             }
@@ -999,7 +1040,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[3U], q_3[0U][3U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[3U], q_3[1U][3U], s2_1[0U][1U]);
                             }
@@ -1009,25 +1050,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[4U], q_3[0U][4U], s2_1[0U][0U]);
                             }
@@ -1035,7 +1076,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[4U], q_3[0U][4U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[4U], q_3[1U][4U], s2_1[0U][1U]);
                             }
@@ -1045,25 +1086,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[5U], q_3[0U][5U], s2_1[0U][0U]);
                             }
@@ -1071,7 +1112,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[5U], q_3[0U][5U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[5U], q_3[1U][5U], s2_1[0U][1U]);
                             }
@@ -1081,25 +1122,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[6U], q_3[0U][6U], s2_1[0U][0U]);
                             }
@@ -1107,7 +1148,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[6U], q_3[0U][6U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[6U], q_3[1U][6U], s2_1[0U][1U]);
                             }
@@ -1117,25 +1158,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[0U] = sumA_2[0U] + av_0[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][0U] = fma(av_0[7U], q_3[0U][7U], s2_1[0U][0U]);
                             }
@@ -1143,7 +1184,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][0U] = fma(av_0[7U], q_3[0U][7U], s_2[0U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[0U][1U] = fma(av_0[7U], q_3[1U][7U], s2_1[0U][1U]);
                             }
@@ -1151,19 +1192,19 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[0U][1U] = fma(av_0[7U], q_3[1U][7U], s_2[0U][1U]);
                             }
-                            _S90 = int(4);
-                            _S113 = _S54.baseA_0;
+                            _S95 = int(4);
+                            _S118 = _S54.baseA_0;
                             break;
                         }
-                        if(_S90 != int(4))
+                        if(_S95 != int(4))
                         {
-                            _S89 = _S90;
+                            _S94 = _S95;
                             break;
                         }
-                        _S89 = int(3);
+                        _S94 = int(3);
                         break;
                     }
-                    if(_S89 != int(3))
+                    if(_S94 != int(3))
                     {
                         break;
                     }
@@ -1173,32 +1214,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(1U >= _S55)
                             {
-                                _S88 = int(2);
+                                _S93 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_1;
-                            load8A_0(_S113 + (&kernelContext_14)->p_0->lda_1 + _S95, &av_1, &kernelContext_14);
+                            load8A_0(_S118 + (&kernelContext_14)->p_0->lda_1 + _S100, &av_1, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[0U], q_3[0U][0U], s2_1[1U][0U]);
                             }
@@ -1206,7 +1247,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[0U], q_3[0U][0U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[0U], q_3[1U][0U], s2_1[1U][1U]);
                             }
@@ -1216,25 +1257,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[1U], q_3[0U][1U], s2_1[1U][0U]);
                             }
@@ -1242,7 +1283,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[1U], q_3[0U][1U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[1U], q_3[1U][1U], s2_1[1U][1U]);
                             }
@@ -1252,25 +1293,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[2U], q_3[0U][2U], s2_1[1U][0U]);
                             }
@@ -1278,7 +1319,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[2U], q_3[0U][2U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[2U], q_3[1U][2U], s2_1[1U][1U]);
                             }
@@ -1288,25 +1329,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[3U], q_3[0U][3U], s2_1[1U][0U]);
                             }
@@ -1314,7 +1355,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[3U], q_3[0U][3U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[3U], q_3[1U][3U], s2_1[1U][1U]);
                             }
@@ -1324,25 +1365,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[4U], q_3[0U][4U], s2_1[1U][0U]);
                             }
@@ -1350,7 +1391,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[4U], q_3[0U][4U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[4U], q_3[1U][4U], s2_1[1U][1U]);
                             }
@@ -1360,25 +1401,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[5U], q_3[0U][5U], s2_1[1U][0U]);
                             }
@@ -1386,7 +1427,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[5U], q_3[0U][5U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[5U], q_3[1U][5U], s2_1[1U][1U]);
                             }
@@ -1396,25 +1437,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[6U], q_3[0U][6U], s2_1[1U][0U]);
                             }
@@ -1422,7 +1463,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[6U], q_3[0U][6U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[6U], q_3[1U][6U], s2_1[1U][1U]);
                             }
@@ -1432,25 +1473,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[1U] = sumA_2[1U] + av_1[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][0U] = fma(av_1[7U], q_3[0U][7U], s2_1[1U][0U]);
                             }
@@ -1458,7 +1499,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][0U] = fma(av_1[7U], q_3[0U][7U], s_2[1U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[1U][1U] = fma(av_1[7U], q_3[1U][7U], s2_1[1U][1U]);
                             }
@@ -1466,18 +1507,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[1U][1U] = fma(av_1[7U], q_3[1U][7U], s_2[1U][1U]);
                             }
-                            _S88 = int(4);
+                            _S93 = int(4);
                             break;
                         }
-                        if(_S88 != int(4))
+                        if(_S93 != int(4))
                         {
-                            _S87 = _S88;
+                            _S92 = _S93;
                             break;
                         }
-                        _S87 = int(3);
+                        _S92 = int(3);
                         break;
                     }
-                    if(_S87 != int(3))
+                    if(_S92 != int(3))
                     {
                         break;
                     }
@@ -1487,32 +1528,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(2U >= _S55)
                             {
-                                _S86 = int(2);
+                                _S91 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_2;
-                            load8A_0(_S113 + 2U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_2, &kernelContext_14);
+                            load8A_0(_S118 + 2U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_2, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[0U], q_3[0U][0U], s2_1[2U][0U]);
                             }
@@ -1520,7 +1561,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[0U], q_3[0U][0U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[0U], q_3[1U][0U], s2_1[2U][1U]);
                             }
@@ -1530,25 +1571,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[1U], q_3[0U][1U], s2_1[2U][0U]);
                             }
@@ -1556,7 +1597,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[1U], q_3[0U][1U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[1U], q_3[1U][1U], s2_1[2U][1U]);
                             }
@@ -1566,25 +1607,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[2U], q_3[0U][2U], s2_1[2U][0U]);
                             }
@@ -1592,7 +1633,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[2U], q_3[0U][2U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[2U], q_3[1U][2U], s2_1[2U][1U]);
                             }
@@ -1602,25 +1643,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[3U], q_3[0U][3U], s2_1[2U][0U]);
                             }
@@ -1628,7 +1669,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[3U], q_3[0U][3U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[3U], q_3[1U][3U], s2_1[2U][1U]);
                             }
@@ -1638,25 +1679,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[4U], q_3[0U][4U], s2_1[2U][0U]);
                             }
@@ -1664,7 +1705,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[4U], q_3[0U][4U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[4U], q_3[1U][4U], s2_1[2U][1U]);
                             }
@@ -1674,25 +1715,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[5U], q_3[0U][5U], s2_1[2U][0U]);
                             }
@@ -1700,7 +1741,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[5U], q_3[0U][5U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[5U], q_3[1U][5U], s2_1[2U][1U]);
                             }
@@ -1710,25 +1751,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[6U], q_3[0U][6U], s2_1[2U][0U]);
                             }
@@ -1736,7 +1777,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[6U], q_3[0U][6U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[6U], q_3[1U][6U], s2_1[2U][1U]);
                             }
@@ -1746,25 +1787,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[2U] = sumA_2[2U] + av_2[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][0U] = fma(av_2[7U], q_3[0U][7U], s2_1[2U][0U]);
                             }
@@ -1772,7 +1813,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][0U] = fma(av_2[7U], q_3[0U][7U], s_2[2U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[2U][1U] = fma(av_2[7U], q_3[1U][7U], s2_1[2U][1U]);
                             }
@@ -1780,18 +1821,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[2U][1U] = fma(av_2[7U], q_3[1U][7U], s_2[2U][1U]);
                             }
-                            _S86 = int(4);
+                            _S91 = int(4);
                             break;
                         }
-                        if(_S86 != int(4))
+                        if(_S91 != int(4))
                         {
-                            _S85 = _S86;
+                            _S90 = _S91;
                             break;
                         }
-                        _S85 = int(3);
+                        _S90 = int(3);
                         break;
                     }
-                    if(_S85 != int(3))
+                    if(_S90 != int(3))
                     {
                         break;
                     }
@@ -1801,32 +1842,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(3U >= _S55)
                             {
-                                _S84 = int(2);
+                                _S89 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_3;
-                            load8A_0(_S113 + 3U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_3, &kernelContext_14);
+                            load8A_0(_S118 + 3U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_3, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[0U], q_3[0U][0U], s2_1[3U][0U]);
                             }
@@ -1834,7 +1875,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[0U], q_3[0U][0U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[0U], q_3[1U][0U], s2_1[3U][1U]);
                             }
@@ -1844,25 +1885,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[1U], q_3[0U][1U], s2_1[3U][0U]);
                             }
@@ -1870,7 +1911,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[1U], q_3[0U][1U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[1U], q_3[1U][1U], s2_1[3U][1U]);
                             }
@@ -1880,25 +1921,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[2U], q_3[0U][2U], s2_1[3U][0U]);
                             }
@@ -1906,7 +1947,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[2U], q_3[0U][2U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[2U], q_3[1U][2U], s2_1[3U][1U]);
                             }
@@ -1916,25 +1957,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[3U], q_3[0U][3U], s2_1[3U][0U]);
                             }
@@ -1942,7 +1983,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[3U], q_3[0U][3U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[3U], q_3[1U][3U], s2_1[3U][1U]);
                             }
@@ -1952,25 +1993,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[4U], q_3[0U][4U], s2_1[3U][0U]);
                             }
@@ -1978,7 +2019,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[4U], q_3[0U][4U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[4U], q_3[1U][4U], s2_1[3U][1U]);
                             }
@@ -1988,25 +2029,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[5U], q_3[0U][5U], s2_1[3U][0U]);
                             }
@@ -2014,7 +2055,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[5U], q_3[0U][5U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[5U], q_3[1U][5U], s2_1[3U][1U]);
                             }
@@ -2024,25 +2065,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[6U], q_3[0U][6U], s2_1[3U][0U]);
                             }
@@ -2050,7 +2091,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[6U], q_3[0U][6U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[6U], q_3[1U][6U], s2_1[3U][1U]);
                             }
@@ -2060,25 +2101,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[3U] = sumA_2[3U] + av_3[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][0U] = fma(av_3[7U], q_3[0U][7U], s2_1[3U][0U]);
                             }
@@ -2086,7 +2127,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][0U] = fma(av_3[7U], q_3[0U][7U], s_2[3U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[3U][1U] = fma(av_3[7U], q_3[1U][7U], s2_1[3U][1U]);
                             }
@@ -2094,18 +2135,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[3U][1U] = fma(av_3[7U], q_3[1U][7U], s_2[3U][1U]);
                             }
-                            _S84 = int(4);
+                            _S89 = int(4);
                             break;
                         }
-                        if(_S84 != int(4))
+                        if(_S89 != int(4))
                         {
-                            _S83 = _S84;
+                            _S88 = _S89;
                             break;
                         }
-                        _S83 = int(3);
+                        _S88 = int(3);
                         break;
                     }
-                    if(_S83 != int(3))
+                    if(_S88 != int(3))
                     {
                         break;
                     }
@@ -2115,32 +2156,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(4U >= _S55)
                             {
-                                _S82 = int(2);
+                                _S87 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_4;
-                            load8A_0(_S113 + 4U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_4, &kernelContext_14);
+                            load8A_0(_S118 + 4U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_4, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[0U], q_3[0U][0U], s2_1[4U][0U]);
                             }
@@ -2148,7 +2189,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[0U], q_3[0U][0U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[0U], q_3[1U][0U], s2_1[4U][1U]);
                             }
@@ -2158,25 +2199,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[1U], q_3[0U][1U], s2_1[4U][0U]);
                             }
@@ -2184,7 +2225,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[1U], q_3[0U][1U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[1U], q_3[1U][1U], s2_1[4U][1U]);
                             }
@@ -2194,25 +2235,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[2U], q_3[0U][2U], s2_1[4U][0U]);
                             }
@@ -2220,7 +2261,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[2U], q_3[0U][2U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[2U], q_3[1U][2U], s2_1[4U][1U]);
                             }
@@ -2230,25 +2271,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[3U], q_3[0U][3U], s2_1[4U][0U]);
                             }
@@ -2256,7 +2297,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[3U], q_3[0U][3U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[3U], q_3[1U][3U], s2_1[4U][1U]);
                             }
@@ -2266,25 +2307,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[4U], q_3[0U][4U], s2_1[4U][0U]);
                             }
@@ -2292,7 +2333,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[4U], q_3[0U][4U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[4U], q_3[1U][4U], s2_1[4U][1U]);
                             }
@@ -2302,25 +2343,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[5U], q_3[0U][5U], s2_1[4U][0U]);
                             }
@@ -2328,7 +2369,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[5U], q_3[0U][5U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[5U], q_3[1U][5U], s2_1[4U][1U]);
                             }
@@ -2338,25 +2379,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[6U], q_3[0U][6U], s2_1[4U][0U]);
                             }
@@ -2364,7 +2405,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[6U], q_3[0U][6U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[6U], q_3[1U][6U], s2_1[4U][1U]);
                             }
@@ -2374,25 +2415,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[4U] = sumA_2[4U] + av_4[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][0U] = fma(av_4[7U], q_3[0U][7U], s2_1[4U][0U]);
                             }
@@ -2400,7 +2441,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][0U] = fma(av_4[7U], q_3[0U][7U], s_2[4U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[4U][1U] = fma(av_4[7U], q_3[1U][7U], s2_1[4U][1U]);
                             }
@@ -2408,18 +2449,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[4U][1U] = fma(av_4[7U], q_3[1U][7U], s_2[4U][1U]);
                             }
-                            _S82 = int(4);
+                            _S87 = int(4);
                             break;
                         }
-                        if(_S82 != int(4))
+                        if(_S87 != int(4))
                         {
-                            _S81 = _S82;
+                            _S86 = _S87;
                             break;
                         }
-                        _S81 = int(3);
+                        _S86 = int(3);
                         break;
                     }
-                    if(_S81 != int(3))
+                    if(_S86 != int(3))
                     {
                         break;
                     }
@@ -2429,32 +2470,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(5U >= _S55)
                             {
-                                _S80 = int(2);
+                                _S85 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_5;
-                            load8A_0(_S113 + 5U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_5, &kernelContext_14);
+                            load8A_0(_S118 + 5U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_5, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[0U], q_3[0U][0U], s2_1[5U][0U]);
                             }
@@ -2462,7 +2503,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[0U], q_3[0U][0U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[0U], q_3[1U][0U], s2_1[5U][1U]);
                             }
@@ -2472,25 +2513,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[1U], q_3[0U][1U], s2_1[5U][0U]);
                             }
@@ -2498,7 +2539,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[1U], q_3[0U][1U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[1U], q_3[1U][1U], s2_1[5U][1U]);
                             }
@@ -2508,25 +2549,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[2U], q_3[0U][2U], s2_1[5U][0U]);
                             }
@@ -2534,7 +2575,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[2U], q_3[0U][2U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[2U], q_3[1U][2U], s2_1[5U][1U]);
                             }
@@ -2544,25 +2585,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[3U], q_3[0U][3U], s2_1[5U][0U]);
                             }
@@ -2570,7 +2611,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[3U], q_3[0U][3U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[3U], q_3[1U][3U], s2_1[5U][1U]);
                             }
@@ -2580,25 +2621,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[4U], q_3[0U][4U], s2_1[5U][0U]);
                             }
@@ -2606,7 +2647,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[4U], q_3[0U][4U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[4U], q_3[1U][4U], s2_1[5U][1U]);
                             }
@@ -2616,25 +2657,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[5U], q_3[0U][5U], s2_1[5U][0U]);
                             }
@@ -2642,7 +2683,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[5U], q_3[0U][5U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[5U], q_3[1U][5U], s2_1[5U][1U]);
                             }
@@ -2652,25 +2693,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[6U], q_3[0U][6U], s2_1[5U][0U]);
                             }
@@ -2678,7 +2719,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[6U], q_3[0U][6U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[6U], q_3[1U][6U], s2_1[5U][1U]);
                             }
@@ -2688,25 +2729,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[5U] = sumA_2[5U] + av_5[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][0U] = fma(av_5[7U], q_3[0U][7U], s2_1[5U][0U]);
                             }
@@ -2714,7 +2755,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][0U] = fma(av_5[7U], q_3[0U][7U], s_2[5U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[5U][1U] = fma(av_5[7U], q_3[1U][7U], s2_1[5U][1U]);
                             }
@@ -2722,18 +2763,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[5U][1U] = fma(av_5[7U], q_3[1U][7U], s_2[5U][1U]);
                             }
-                            _S80 = int(4);
+                            _S85 = int(4);
                             break;
                         }
-                        if(_S80 != int(4))
+                        if(_S85 != int(4))
                         {
-                            _S79 = _S80;
+                            _S84 = _S85;
                             break;
                         }
-                        _S79 = int(3);
+                        _S84 = int(3);
                         break;
                     }
-                    if(_S79 != int(3))
+                    if(_S84 != int(3))
                     {
                         break;
                     }
@@ -2743,32 +2784,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(6U >= _S55)
                             {
-                                _S78 = int(2);
+                                _S83 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_6;
-                            load8A_0(_S113 + 6U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_6, &kernelContext_14);
+                            load8A_0(_S118 + 6U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_6, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[0U], q_3[0U][0U], s2_1[6U][0U]);
                             }
@@ -2776,7 +2817,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[0U], q_3[0U][0U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[0U], q_3[1U][0U], s2_1[6U][1U]);
                             }
@@ -2786,25 +2827,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[1U], q_3[0U][1U], s2_1[6U][0U]);
                             }
@@ -2812,7 +2853,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[1U], q_3[0U][1U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[1U], q_3[1U][1U], s2_1[6U][1U]);
                             }
@@ -2822,25 +2863,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[2U], q_3[0U][2U], s2_1[6U][0U]);
                             }
@@ -2848,7 +2889,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[2U], q_3[0U][2U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[2U], q_3[1U][2U], s2_1[6U][1U]);
                             }
@@ -2858,25 +2899,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[3U], q_3[0U][3U], s2_1[6U][0U]);
                             }
@@ -2884,7 +2925,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[3U], q_3[0U][3U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[3U], q_3[1U][3U], s2_1[6U][1U]);
                             }
@@ -2894,25 +2935,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[4U], q_3[0U][4U], s2_1[6U][0U]);
                             }
@@ -2920,7 +2961,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[4U], q_3[0U][4U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[4U], q_3[1U][4U], s2_1[6U][1U]);
                             }
@@ -2930,25 +2971,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[5U], q_3[0U][5U], s2_1[6U][0U]);
                             }
@@ -2956,7 +2997,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[5U], q_3[0U][5U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[5U], q_3[1U][5U], s2_1[6U][1U]);
                             }
@@ -2966,25 +3007,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[6U], q_3[0U][6U], s2_1[6U][0U]);
                             }
@@ -2992,7 +3033,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[6U], q_3[0U][6U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[6U], q_3[1U][6U], s2_1[6U][1U]);
                             }
@@ -3002,25 +3043,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[6U] = sumA_2[6U] + av_6[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][0U] = fma(av_6[7U], q_3[0U][7U], s2_1[6U][0U]);
                             }
@@ -3028,7 +3069,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][0U] = fma(av_6[7U], q_3[0U][7U], s_2[6U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[6U][1U] = fma(av_6[7U], q_3[1U][7U], s2_1[6U][1U]);
                             }
@@ -3036,18 +3077,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[6U][1U] = fma(av_6[7U], q_3[1U][7U], s_2[6U][1U]);
                             }
-                            _S78 = int(4);
+                            _S83 = int(4);
                             break;
                         }
-                        if(_S78 != int(4))
+                        if(_S83 != int(4))
                         {
-                            _S77 = _S78;
+                            _S82 = _S83;
                             break;
                         }
-                        _S77 = int(3);
+                        _S82 = int(3);
                         break;
                     }
-                    if(_S77 != int(3))
+                    if(_S82 != int(3))
                     {
                         break;
                     }
@@ -3057,32 +3098,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(7U >= _S55)
                             {
-                                _S76 = int(2);
+                                _S81 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_7;
-                            load8A_0(_S113 + 7U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_7, &kernelContext_14);
+                            load8A_0(_S118 + 7U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_7, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[0U], q_3[0U][0U], s2_1[7U][0U]);
                             }
@@ -3090,7 +3131,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[0U], q_3[0U][0U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[0U], q_3[1U][0U], s2_1[7U][1U]);
                             }
@@ -3100,25 +3141,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[1U], q_3[0U][1U], s2_1[7U][0U]);
                             }
@@ -3126,7 +3167,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[1U], q_3[0U][1U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[1U], q_3[1U][1U], s2_1[7U][1U]);
                             }
@@ -3136,25 +3177,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[2U], q_3[0U][2U], s2_1[7U][0U]);
                             }
@@ -3162,7 +3203,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[2U], q_3[0U][2U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[2U], q_3[1U][2U], s2_1[7U][1U]);
                             }
@@ -3172,25 +3213,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[3U], q_3[0U][3U], s2_1[7U][0U]);
                             }
@@ -3198,7 +3239,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[3U], q_3[0U][3U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[3U], q_3[1U][3U], s2_1[7U][1U]);
                             }
@@ -3208,25 +3249,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[4U], q_3[0U][4U], s2_1[7U][0U]);
                             }
@@ -3234,7 +3275,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[4U], q_3[0U][4U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[4U], q_3[1U][4U], s2_1[7U][1U]);
                             }
@@ -3244,25 +3285,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[5U], q_3[0U][5U], s2_1[7U][0U]);
                             }
@@ -3270,7 +3311,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[5U], q_3[0U][5U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[5U], q_3[1U][5U], s2_1[7U][1U]);
                             }
@@ -3280,25 +3321,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[6U], q_3[0U][6U], s2_1[7U][0U]);
                             }
@@ -3306,7 +3347,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[6U], q_3[0U][6U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[6U], q_3[1U][6U], s2_1[7U][1U]);
                             }
@@ -3316,25 +3357,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[7U] = sumA_2[7U] + av_7[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][0U] = fma(av_7[7U], q_3[0U][7U], s2_1[7U][0U]);
                             }
@@ -3342,7 +3383,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][0U] = fma(av_7[7U], q_3[0U][7U], s_2[7U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[7U][1U] = fma(av_7[7U], q_3[1U][7U], s2_1[7U][1U]);
                             }
@@ -3350,18 +3391,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[7U][1U] = fma(av_7[7U], q_3[1U][7U], s_2[7U][1U]);
                             }
-                            _S76 = int(4);
+                            _S81 = int(4);
                             break;
                         }
-                        if(_S76 != int(4))
+                        if(_S81 != int(4))
                         {
-                            _S75 = _S76;
+                            _S80 = _S81;
                             break;
                         }
-                        _S75 = int(3);
+                        _S80 = int(3);
                         break;
                     }
-                    if(_S75 != int(3))
+                    if(_S80 != int(3))
                     {
                         break;
                     }
@@ -3371,32 +3412,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(8U >= _S55)
                             {
-                                _S74 = int(2);
+                                _S79 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_8;
-                            load8A_0(_S113 + 8U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_8, &kernelContext_14);
+                            load8A_0(_S118 + 8U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_8, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[0U], q_3[0U][0U], s2_1[8U][0U]);
                             }
@@ -3404,7 +3445,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[0U], q_3[0U][0U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[0U], q_3[1U][0U], s2_1[8U][1U]);
                             }
@@ -3414,25 +3455,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[1U], q_3[0U][1U], s2_1[8U][0U]);
                             }
@@ -3440,7 +3481,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[1U], q_3[0U][1U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[1U], q_3[1U][1U], s2_1[8U][1U]);
                             }
@@ -3450,25 +3491,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[2U], q_3[0U][2U], s2_1[8U][0U]);
                             }
@@ -3476,7 +3517,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[2U], q_3[0U][2U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[2U], q_3[1U][2U], s2_1[8U][1U]);
                             }
@@ -3486,25 +3527,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[3U], q_3[0U][3U], s2_1[8U][0U]);
                             }
@@ -3512,7 +3553,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[3U], q_3[0U][3U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[3U], q_3[1U][3U], s2_1[8U][1U]);
                             }
@@ -3522,25 +3563,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[4U], q_3[0U][4U], s2_1[8U][0U]);
                             }
@@ -3548,7 +3589,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[4U], q_3[0U][4U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[4U], q_3[1U][4U], s2_1[8U][1U]);
                             }
@@ -3558,25 +3599,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[5U], q_3[0U][5U], s2_1[8U][0U]);
                             }
@@ -3584,7 +3625,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[5U], q_3[0U][5U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[5U], q_3[1U][5U], s2_1[8U][1U]);
                             }
@@ -3594,25 +3635,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[6U], q_3[0U][6U], s2_1[8U][0U]);
                             }
@@ -3620,7 +3661,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[6U], q_3[0U][6U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[6U], q_3[1U][6U], s2_1[8U][1U]);
                             }
@@ -3630,25 +3671,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[8U] = sumA_2[8U] + av_8[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][0U] = fma(av_8[7U], q_3[0U][7U], s2_1[8U][0U]);
                             }
@@ -3656,7 +3697,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][0U] = fma(av_8[7U], q_3[0U][7U], s_2[8U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[8U][1U] = fma(av_8[7U], q_3[1U][7U], s2_1[8U][1U]);
                             }
@@ -3664,18 +3705,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[8U][1U] = fma(av_8[7U], q_3[1U][7U], s_2[8U][1U]);
                             }
-                            _S74 = int(4);
+                            _S79 = int(4);
                             break;
                         }
-                        if(_S74 != int(4))
+                        if(_S79 != int(4))
                         {
-                            _S73 = _S74;
+                            _S78 = _S79;
                             break;
                         }
-                        _S73 = int(3);
+                        _S78 = int(3);
                         break;
                     }
-                    if(_S73 != int(3))
+                    if(_S78 != int(3))
                     {
                         break;
                     }
@@ -3685,32 +3726,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(9U >= _S55)
                             {
-                                _S72 = int(2);
+                                _S77 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_9;
-                            load8A_0(_S113 + 9U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_9, &kernelContext_14);
+                            load8A_0(_S118 + 9U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_9, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[0U], q_3[0U][0U], s2_1[9U][0U]);
                             }
@@ -3718,7 +3759,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[0U], q_3[0U][0U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[0U], q_3[1U][0U], s2_1[9U][1U]);
                             }
@@ -3728,25 +3769,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[1U], q_3[0U][1U], s2_1[9U][0U]);
                             }
@@ -3754,7 +3795,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[1U], q_3[0U][1U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[1U], q_3[1U][1U], s2_1[9U][1U]);
                             }
@@ -3764,25 +3805,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[2U], q_3[0U][2U], s2_1[9U][0U]);
                             }
@@ -3790,7 +3831,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[2U], q_3[0U][2U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[2U], q_3[1U][2U], s2_1[9U][1U]);
                             }
@@ -3800,25 +3841,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[3U], q_3[0U][3U], s2_1[9U][0U]);
                             }
@@ -3826,7 +3867,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[3U], q_3[0U][3U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[3U], q_3[1U][3U], s2_1[9U][1U]);
                             }
@@ -3836,25 +3877,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[4U], q_3[0U][4U], s2_1[9U][0U]);
                             }
@@ -3862,7 +3903,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[4U], q_3[0U][4U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[4U], q_3[1U][4U], s2_1[9U][1U]);
                             }
@@ -3872,25 +3913,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[5U], q_3[0U][5U], s2_1[9U][0U]);
                             }
@@ -3898,7 +3939,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[5U], q_3[0U][5U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[5U], q_3[1U][5U], s2_1[9U][1U]);
                             }
@@ -3908,25 +3949,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[6U], q_3[0U][6U], s2_1[9U][0U]);
                             }
@@ -3934,7 +3975,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[6U], q_3[0U][6U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[6U], q_3[1U][6U], s2_1[9U][1U]);
                             }
@@ -3944,25 +3985,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[9U] = sumA_2[9U] + av_9[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][0U] = fma(av_9[7U], q_3[0U][7U], s2_1[9U][0U]);
                             }
@@ -3970,7 +4011,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][0U] = fma(av_9[7U], q_3[0U][7U], s_2[9U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[9U][1U] = fma(av_9[7U], q_3[1U][7U], s2_1[9U][1U]);
                             }
@@ -3978,18 +4019,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[9U][1U] = fma(av_9[7U], q_3[1U][7U], s_2[9U][1U]);
                             }
-                            _S72 = int(4);
+                            _S77 = int(4);
                             break;
                         }
-                        if(_S72 != int(4))
+                        if(_S77 != int(4))
                         {
-                            _S71 = _S72;
+                            _S76 = _S77;
                             break;
                         }
-                        _S71 = int(3);
+                        _S76 = int(3);
                         break;
                     }
-                    if(_S71 != int(3))
+                    if(_S76 != int(3))
                     {
                         break;
                     }
@@ -3999,32 +4040,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(10U >= _S55)
                             {
-                                _S70 = int(2);
+                                _S75 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_10;
-                            load8A_0(_S113 + 10U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_10, &kernelContext_14);
+                            load8A_0(_S118 + 10U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_10, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[0U], q_3[0U][0U], s2_1[10U][0U]);
                             }
@@ -4032,7 +4073,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[0U], q_3[0U][0U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[0U], q_3[1U][0U], s2_1[10U][1U]);
                             }
@@ -4042,25 +4083,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[1U], q_3[0U][1U], s2_1[10U][0U]);
                             }
@@ -4068,7 +4109,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[1U], q_3[0U][1U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[1U], q_3[1U][1U], s2_1[10U][1U]);
                             }
@@ -4078,25 +4119,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[2U], q_3[0U][2U], s2_1[10U][0U]);
                             }
@@ -4104,7 +4145,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[2U], q_3[0U][2U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[2U], q_3[1U][2U], s2_1[10U][1U]);
                             }
@@ -4114,25 +4155,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[3U], q_3[0U][3U], s2_1[10U][0U]);
                             }
@@ -4140,7 +4181,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[3U], q_3[0U][3U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[3U], q_3[1U][3U], s2_1[10U][1U]);
                             }
@@ -4150,25 +4191,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[4U], q_3[0U][4U], s2_1[10U][0U]);
                             }
@@ -4176,7 +4217,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[4U], q_3[0U][4U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[4U], q_3[1U][4U], s2_1[10U][1U]);
                             }
@@ -4186,25 +4227,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[5U], q_3[0U][5U], s2_1[10U][0U]);
                             }
@@ -4212,7 +4253,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[5U], q_3[0U][5U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[5U], q_3[1U][5U], s2_1[10U][1U]);
                             }
@@ -4222,25 +4263,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[6U], q_3[0U][6U], s2_1[10U][0U]);
                             }
@@ -4248,7 +4289,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[6U], q_3[0U][6U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[6U], q_3[1U][6U], s2_1[10U][1U]);
                             }
@@ -4258,25 +4299,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[10U] = sumA_2[10U] + av_10[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][0U] = fma(av_10[7U], q_3[0U][7U], s2_1[10U][0U]);
                             }
@@ -4284,7 +4325,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][0U] = fma(av_10[7U], q_3[0U][7U], s_2[10U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[10U][1U] = fma(av_10[7U], q_3[1U][7U], s2_1[10U][1U]);
                             }
@@ -4292,18 +4333,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[10U][1U] = fma(av_10[7U], q_3[1U][7U], s_2[10U][1U]);
                             }
-                            _S70 = int(4);
+                            _S75 = int(4);
                             break;
                         }
-                        if(_S70 != int(4))
+                        if(_S75 != int(4))
                         {
-                            _S69 = _S70;
+                            _S74 = _S75;
                             break;
                         }
-                        _S69 = int(3);
+                        _S74 = int(3);
                         break;
                     }
-                    if(_S69 != int(3))
+                    if(_S74 != int(3))
                     {
                         break;
                     }
@@ -4313,32 +4354,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(11U >= _S55)
                             {
-                                _S68 = int(2);
+                                _S73 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_11;
-                            load8A_0(_S113 + 11U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_11, &kernelContext_14);
+                            load8A_0(_S118 + 11U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_11, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[0U], q_3[0U][0U], s2_1[11U][0U]);
                             }
@@ -4346,7 +4387,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[0U], q_3[0U][0U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[0U], q_3[1U][0U], s2_1[11U][1U]);
                             }
@@ -4356,25 +4397,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[1U], q_3[0U][1U], s2_1[11U][0U]);
                             }
@@ -4382,7 +4423,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[1U], q_3[0U][1U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[1U], q_3[1U][1U], s2_1[11U][1U]);
                             }
@@ -4392,25 +4433,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[2U], q_3[0U][2U], s2_1[11U][0U]);
                             }
@@ -4418,7 +4459,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[2U], q_3[0U][2U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[2U], q_3[1U][2U], s2_1[11U][1U]);
                             }
@@ -4428,25 +4469,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[3U], q_3[0U][3U], s2_1[11U][0U]);
                             }
@@ -4454,7 +4495,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[3U], q_3[0U][3U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[3U], q_3[1U][3U], s2_1[11U][1U]);
                             }
@@ -4464,25 +4505,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[4U], q_3[0U][4U], s2_1[11U][0U]);
                             }
@@ -4490,7 +4531,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[4U], q_3[0U][4U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[4U], q_3[1U][4U], s2_1[11U][1U]);
                             }
@@ -4500,25 +4541,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[5U], q_3[0U][5U], s2_1[11U][0U]);
                             }
@@ -4526,7 +4567,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[5U], q_3[0U][5U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[5U], q_3[1U][5U], s2_1[11U][1U]);
                             }
@@ -4536,25 +4577,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[6U], q_3[0U][6U], s2_1[11U][0U]);
                             }
@@ -4562,7 +4603,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[6U], q_3[0U][6U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[6U], q_3[1U][6U], s2_1[11U][1U]);
                             }
@@ -4572,25 +4613,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[11U] = sumA_2[11U] + av_11[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][0U] = fma(av_11[7U], q_3[0U][7U], s2_1[11U][0U]);
                             }
@@ -4598,7 +4639,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][0U] = fma(av_11[7U], q_3[0U][7U], s_2[11U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[11U][1U] = fma(av_11[7U], q_3[1U][7U], s2_1[11U][1U]);
                             }
@@ -4606,18 +4647,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[11U][1U] = fma(av_11[7U], q_3[1U][7U], s_2[11U][1U]);
                             }
-                            _S68 = int(4);
+                            _S73 = int(4);
                             break;
                         }
-                        if(_S68 != int(4))
+                        if(_S73 != int(4))
                         {
-                            _S67 = _S68;
+                            _S72 = _S73;
                             break;
                         }
-                        _S67 = int(3);
+                        _S72 = int(3);
                         break;
                     }
-                    if(_S67 != int(3))
+                    if(_S72 != int(3))
                     {
                         break;
                     }
@@ -4627,32 +4668,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(12U >= _S55)
                             {
-                                _S66 = int(2);
+                                _S71 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_12;
-                            load8A_0(_S113 + 12U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_12, &kernelContext_14);
+                            load8A_0(_S118 + 12U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_12, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[0U], q_3[0U][0U], s2_1[12U][0U]);
                             }
@@ -4660,7 +4701,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[0U], q_3[0U][0U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[0U], q_3[1U][0U], s2_1[12U][1U]);
                             }
@@ -4670,25 +4711,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[1U], q_3[0U][1U], s2_1[12U][0U]);
                             }
@@ -4696,7 +4737,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[1U], q_3[0U][1U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[1U], q_3[1U][1U], s2_1[12U][1U]);
                             }
@@ -4706,25 +4747,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[2U], q_3[0U][2U], s2_1[12U][0U]);
                             }
@@ -4732,7 +4773,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[2U], q_3[0U][2U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[2U], q_3[1U][2U], s2_1[12U][1U]);
                             }
@@ -4742,25 +4783,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[3U], q_3[0U][3U], s2_1[12U][0U]);
                             }
@@ -4768,7 +4809,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[3U], q_3[0U][3U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[3U], q_3[1U][3U], s2_1[12U][1U]);
                             }
@@ -4778,25 +4819,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[4U], q_3[0U][4U], s2_1[12U][0U]);
                             }
@@ -4804,7 +4845,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[4U], q_3[0U][4U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[4U], q_3[1U][4U], s2_1[12U][1U]);
                             }
@@ -4814,25 +4855,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[5U], q_3[0U][5U], s2_1[12U][0U]);
                             }
@@ -4840,7 +4881,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[5U], q_3[0U][5U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[5U], q_3[1U][5U], s2_1[12U][1U]);
                             }
@@ -4850,25 +4891,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[6U], q_3[0U][6U], s2_1[12U][0U]);
                             }
@@ -4876,7 +4917,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[6U], q_3[0U][6U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[6U], q_3[1U][6U], s2_1[12U][1U]);
                             }
@@ -4886,25 +4927,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[12U] = sumA_2[12U] + av_12[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][0U] = fma(av_12[7U], q_3[0U][7U], s2_1[12U][0U]);
                             }
@@ -4912,7 +4953,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][0U] = fma(av_12[7U], q_3[0U][7U], s_2[12U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[12U][1U] = fma(av_12[7U], q_3[1U][7U], s2_1[12U][1U]);
                             }
@@ -4920,18 +4961,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[12U][1U] = fma(av_12[7U], q_3[1U][7U], s_2[12U][1U]);
                             }
-                            _S66 = int(4);
+                            _S71 = int(4);
                             break;
                         }
-                        if(_S66 != int(4))
+                        if(_S71 != int(4))
                         {
-                            _S65 = _S66;
+                            _S70 = _S71;
                             break;
                         }
-                        _S65 = int(3);
+                        _S70 = int(3);
                         break;
                     }
-                    if(_S65 != int(3))
+                    if(_S70 != int(3))
                     {
                         break;
                     }
@@ -4941,32 +4982,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(13U >= _S55)
                             {
-                                _S64 = int(2);
+                                _S69 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_13;
-                            load8A_0(_S113 + 13U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_13, &kernelContext_14);
+                            load8A_0(_S118 + 13U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_13, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[0U], q_3[0U][0U], s2_1[13U][0U]);
                             }
@@ -4974,7 +5015,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[0U], q_3[0U][0U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[0U], q_3[1U][0U], s2_1[13U][1U]);
                             }
@@ -4984,25 +5025,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[1U], q_3[0U][1U], s2_1[13U][0U]);
                             }
@@ -5010,7 +5051,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[1U], q_3[0U][1U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[1U], q_3[1U][1U], s2_1[13U][1U]);
                             }
@@ -5020,25 +5061,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[2U], q_3[0U][2U], s2_1[13U][0U]);
                             }
@@ -5046,7 +5087,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[2U], q_3[0U][2U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[2U], q_3[1U][2U], s2_1[13U][1U]);
                             }
@@ -5056,25 +5097,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[3U], q_3[0U][3U], s2_1[13U][0U]);
                             }
@@ -5082,7 +5123,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[3U], q_3[0U][3U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[3U], q_3[1U][3U], s2_1[13U][1U]);
                             }
@@ -5092,25 +5133,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[4U], q_3[0U][4U], s2_1[13U][0U]);
                             }
@@ -5118,7 +5159,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[4U], q_3[0U][4U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[4U], q_3[1U][4U], s2_1[13U][1U]);
                             }
@@ -5128,25 +5169,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[5U], q_3[0U][5U], s2_1[13U][0U]);
                             }
@@ -5154,7 +5195,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[5U], q_3[0U][5U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[5U], q_3[1U][5U], s2_1[13U][1U]);
                             }
@@ -5164,25 +5205,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[6U], q_3[0U][6U], s2_1[13U][0U]);
                             }
@@ -5190,7 +5231,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[6U], q_3[0U][6U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[6U], q_3[1U][6U], s2_1[13U][1U]);
                             }
@@ -5200,25 +5241,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[13U] = sumA_2[13U] + av_13[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][0U] = fma(av_13[7U], q_3[0U][7U], s2_1[13U][0U]);
                             }
@@ -5226,7 +5267,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][0U] = fma(av_13[7U], q_3[0U][7U], s_2[13U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[13U][1U] = fma(av_13[7U], q_3[1U][7U], s2_1[13U][1U]);
                             }
@@ -5234,18 +5275,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[13U][1U] = fma(av_13[7U], q_3[1U][7U], s_2[13U][1U]);
                             }
-                            _S64 = int(4);
+                            _S69 = int(4);
                             break;
                         }
-                        if(_S64 != int(4))
+                        if(_S69 != int(4))
                         {
-                            _S63 = _S64;
+                            _S68 = _S69;
                             break;
                         }
-                        _S63 = int(3);
+                        _S68 = int(3);
                         break;
                     }
-                    if(_S63 != int(3))
+                    if(_S68 != int(3))
                     {
                         break;
                     }
@@ -5255,32 +5296,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(14U >= _S55)
                             {
-                                _S62 = int(2);
+                                _S67 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_14;
-                            load8A_0(_S113 + 14U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_14, &kernelContext_14);
+                            load8A_0(_S118 + 14U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_14, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[0U], q_3[0U][0U], s2_1[14U][0U]);
                             }
@@ -5288,7 +5329,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[0U], q_3[0U][0U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[0U], q_3[1U][0U], s2_1[14U][1U]);
                             }
@@ -5298,25 +5339,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[1U], q_3[0U][1U], s2_1[14U][0U]);
                             }
@@ -5324,7 +5365,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[1U], q_3[0U][1U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[1U], q_3[1U][1U], s2_1[14U][1U]);
                             }
@@ -5334,25 +5375,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[2U], q_3[0U][2U], s2_1[14U][0U]);
                             }
@@ -5360,7 +5401,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[2U], q_3[0U][2U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[2U], q_3[1U][2U], s2_1[14U][1U]);
                             }
@@ -5370,25 +5411,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[3U], q_3[0U][3U], s2_1[14U][0U]);
                             }
@@ -5396,7 +5437,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[3U], q_3[0U][3U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[3U], q_3[1U][3U], s2_1[14U][1U]);
                             }
@@ -5406,25 +5447,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[4U], q_3[0U][4U], s2_1[14U][0U]);
                             }
@@ -5432,7 +5473,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[4U], q_3[0U][4U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[4U], q_3[1U][4U], s2_1[14U][1U]);
                             }
@@ -5442,25 +5483,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[5U], q_3[0U][5U], s2_1[14U][0U]);
                             }
@@ -5468,7 +5509,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[5U], q_3[0U][5U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[5U], q_3[1U][5U], s2_1[14U][1U]);
                             }
@@ -5478,25 +5519,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[6U], q_3[0U][6U], s2_1[14U][0U]);
                             }
@@ -5504,7 +5545,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[6U], q_3[0U][6U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[6U], q_3[1U][6U], s2_1[14U][1U]);
                             }
@@ -5514,25 +5555,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[14U] = sumA_2[14U] + av_14[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][0U] = fma(av_14[7U], q_3[0U][7U], s2_1[14U][0U]);
                             }
@@ -5540,7 +5581,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][0U] = fma(av_14[7U], q_3[0U][7U], s_2[14U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[14U][1U] = fma(av_14[7U], q_3[1U][7U], s2_1[14U][1U]);
                             }
@@ -5548,18 +5589,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[14U][1U] = fma(av_14[7U], q_3[1U][7U], s_2[14U][1U]);
                             }
-                            _S62 = int(4);
+                            _S67 = int(4);
                             break;
                         }
-                        if(_S62 != int(4))
+                        if(_S67 != int(4))
                         {
-                            _S61 = _S62;
+                            _S66 = _S67;
                             break;
                         }
-                        _S61 = int(3);
+                        _S66 = int(3);
                         break;
                     }
-                    if(_S61 != int(3))
+                    if(_S66 != int(3))
                     {
                         break;
                     }
@@ -5569,32 +5610,32 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                         {
                             if(15U >= _S55)
                             {
-                                _S60 = int(2);
+                                _S65 = int(2);
                                 break;
                             }
                             thread array<float, int(8)> av_15;
-                            load8A_0(_S113 + 15U * (&kernelContext_14)->p_0->lda_1 + _S95, &av_15, &kernelContext_14);
+                            load8A_0(_S118 + 15U * (&kernelContext_14)->p_0->lda_1 + _S100, &av_15, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
-                                _S112 = true;
+                                _S117 = true;
                             }
                             else
                             {
-                                _S112 = QFORMAT_0 == 3U;
+                                _S117 = QFORMAT_0 == 3U;
                             }
-                            if(_S112)
+                            if(_S117)
                             {
-                                _S111 = true;
+                                _S116 = true;
                             }
                             else
                             {
-                                _S111 = QFORMAT_0 == 4U;
+                                _S116 = QFORMAT_0 == 4U;
                             }
-                            if(_S111)
+                            if(_S116)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[0U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[0U], q_3[0U][0U], s2_1[15U][0U]);
                             }
@@ -5602,7 +5643,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[0U], q_3[0U][0U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[0U], q_3[1U][0U], s2_1[15U][1U]);
                             }
@@ -5612,25 +5653,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S110 = true;
+                                _S115 = true;
                             }
                             else
                             {
-                                _S110 = QFORMAT_0 == 3U;
+                                _S115 = QFORMAT_0 == 3U;
                             }
-                            if(_S110)
+                            if(_S115)
                             {
-                                _S109 = true;
+                                _S114 = true;
                             }
                             else
                             {
-                                _S109 = QFORMAT_0 == 4U;
+                                _S114 = QFORMAT_0 == 4U;
                             }
-                            if(_S109)
+                            if(_S114)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[1U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[1U], q_3[0U][1U], s2_1[15U][0U]);
                             }
@@ -5638,7 +5679,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[1U], q_3[0U][1U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[1U], q_3[1U][1U], s2_1[15U][1U]);
                             }
@@ -5648,25 +5689,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S108 = true;
+                                _S113 = true;
                             }
                             else
                             {
-                                _S108 = QFORMAT_0 == 3U;
+                                _S113 = QFORMAT_0 == 3U;
                             }
-                            if(_S108)
+                            if(_S113)
                             {
-                                _S107 = true;
+                                _S112 = true;
                             }
                             else
                             {
-                                _S107 = QFORMAT_0 == 4U;
+                                _S112 = QFORMAT_0 == 4U;
                             }
-                            if(_S107)
+                            if(_S112)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[2U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[2U], q_3[0U][2U], s2_1[15U][0U]);
                             }
@@ -5674,7 +5715,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[2U], q_3[0U][2U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[2U], q_3[1U][2U], s2_1[15U][1U]);
                             }
@@ -5684,25 +5725,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S106 = true;
+                                _S111 = true;
                             }
                             else
                             {
-                                _S106 = QFORMAT_0 == 3U;
+                                _S111 = QFORMAT_0 == 3U;
                             }
-                            if(_S106)
+                            if(_S111)
                             {
-                                _S105 = true;
+                                _S110 = true;
                             }
                             else
                             {
-                                _S105 = QFORMAT_0 == 4U;
+                                _S110 = QFORMAT_0 == 4U;
                             }
-                            if(_S105)
+                            if(_S110)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[3U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[3U], q_3[0U][3U], s2_1[15U][0U]);
                             }
@@ -5710,7 +5751,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[3U], q_3[0U][3U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[3U], q_3[1U][3U], s2_1[15U][1U]);
                             }
@@ -5720,25 +5761,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S104 = true;
+                                _S109 = true;
                             }
                             else
                             {
-                                _S104 = QFORMAT_0 == 3U;
+                                _S109 = QFORMAT_0 == 3U;
                             }
-                            if(_S104)
+                            if(_S109)
                             {
-                                _S103 = true;
+                                _S108 = true;
                             }
                             else
                             {
-                                _S103 = QFORMAT_0 == 4U;
+                                _S108 = QFORMAT_0 == 4U;
                             }
-                            if(_S103)
+                            if(_S108)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[4U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[4U], q_3[0U][4U], s2_1[15U][0U]);
                             }
@@ -5746,7 +5787,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[4U], q_3[0U][4U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[4U], q_3[1U][4U], s2_1[15U][1U]);
                             }
@@ -5756,25 +5797,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S102 = true;
+                                _S107 = true;
                             }
                             else
                             {
-                                _S102 = QFORMAT_0 == 3U;
+                                _S107 = QFORMAT_0 == 3U;
                             }
-                            if(_S102)
+                            if(_S107)
                             {
-                                _S101 = true;
+                                _S106 = true;
                             }
                             else
                             {
-                                _S101 = QFORMAT_0 == 4U;
+                                _S106 = QFORMAT_0 == 4U;
                             }
-                            if(_S101)
+                            if(_S106)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[5U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[5U], q_3[0U][5U], s2_1[15U][0U]);
                             }
@@ -5782,7 +5823,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[5U], q_3[0U][5U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[5U], q_3[1U][5U], s2_1[15U][1U]);
                             }
@@ -5792,25 +5833,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S100 = true;
+                                _S105 = true;
                             }
                             else
                             {
-                                _S100 = QFORMAT_0 == 3U;
+                                _S105 = QFORMAT_0 == 3U;
                             }
-                            if(_S100)
+                            if(_S105)
                             {
-                                _S99 = true;
+                                _S104 = true;
                             }
                             else
                             {
-                                _S99 = QFORMAT_0 == 4U;
+                                _S104 = QFORMAT_0 == 4U;
                             }
-                            if(_S99)
+                            if(_S104)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[6U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[6U], q_3[0U][6U], s2_1[15U][0U]);
                             }
@@ -5818,7 +5859,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[6U], q_3[0U][6U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[6U], q_3[1U][6U], s2_1[15U][1U]);
                             }
@@ -5828,25 +5869,25 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             }
                             if(QFORMAT_0 == 2U)
                             {
-                                _S98 = true;
+                                _S103 = true;
                             }
                             else
                             {
-                                _S98 = QFORMAT_0 == 3U;
+                                _S103 = QFORMAT_0 == 3U;
                             }
-                            if(_S98)
+                            if(_S103)
                             {
-                                _S97 = true;
+                                _S102 = true;
                             }
                             else
                             {
-                                _S97 = QFORMAT_0 == 4U;
+                                _S102 = QFORMAT_0 == 4U;
                             }
-                            if(_S97)
+                            if(_S102)
                             {
                                 sumA_2[15U] = sumA_2[15U] + av_15[7U];
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][0U] = fma(av_15[7U], q_3[0U][7U], s2_1[15U][0U]);
                             }
@@ -5854,7 +5895,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][0U] = fma(av_15[7U], q_3[0U][7U], s_2[15U][0U]);
                             }
-                            if(_S96)
+                            if(_S101)
                             {
                                 s2_1[15U][1U] = fma(av_15[7U], q_3[1U][7U], s2_1[15U][1U]);
                             }
@@ -5862,18 +5903,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                             {
                                 s_2[15U][1U] = fma(av_15[7U], q_3[1U][7U], s_2[15U][1U]);
                             }
-                            _S60 = int(4);
+                            _S65 = int(4);
                             break;
                         }
-                        if(_S60 != int(4))
+                        if(_S65 != int(4))
                         {
-                            _S59 = _S60;
+                            _S64 = _S65;
                             break;
                         }
-                        _S59 = int(3);
+                        _S64 = int(3);
                         break;
                     }
-                    if(_S59 != int(3))
+                    if(_S64 != int(3))
                     {
                         break;
                     }
@@ -5889,23 +5930,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(0U >= _S55)
                         {
-                            _S90 = int(1);
+                            _S95 = int(1);
                             break;
                         }
-                        acc_2[0U][0U] = addTerms_0(acc_2[0U][0U], s_2[0U][0U], s2_1[0U][0U], sumA_2[0U], sc_4[0U]);
-                        acc_2[0U][1U] = addTerms_0(acc_2[0U][1U], s_2[0U][1U], s2_1[0U][1U], sumA_2[0U], sc_4[1U]);
-                        _S90 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[0U][0U] = addTerms_0(acc8_0[0U][0U], s_2[0U][0U], s2_1[0U][0U], sumA_2[0U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[0U][0U] = addTerms_0(acc_2[0U][0U], s_2[0U][0U], s2_1[0U][0U], sumA_2[0U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[0U][1U] = addTerms_0(acc8_0[0U][1U], s_2[0U][1U], s2_1[0U][1U], sumA_2[0U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[0U][1U] = addTerms_0(acc_2[0U][1U], s_2[0U][1U], s2_1[0U][1U], sumA_2[0U], sc_4[1U]);
+                        }
+                        _S95 = int(3);
                         break;
                     }
-                    if(_S90 != int(3))
+                    if(_S95 != int(3))
                     {
-                        _S89 = _S90;
+                        _S94 = _S95;
                         break;
                     }
-                    _S89 = int(2);
+                    _S94 = int(2);
                     break;
                 }
-                if(_S89 != int(2))
+                if(_S94 != int(2))
                 {
                     break;
                 }
@@ -5915,23 +5970,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(1U >= _S55)
                         {
-                            _S88 = int(1);
+                            _S93 = int(1);
                             break;
                         }
-                        acc_2[1U][0U] = addTerms_0(acc_2[1U][0U], s_2[1U][0U], s2_1[1U][0U], sumA_2[1U], sc_4[0U]);
-                        acc_2[1U][1U] = addTerms_0(acc_2[1U][1U], s_2[1U][1U], s2_1[1U][1U], sumA_2[1U], sc_4[1U]);
-                        _S88 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[1U][0U] = addTerms_0(acc8_0[1U][0U], s_2[1U][0U], s2_1[1U][0U], sumA_2[1U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[1U][0U] = addTerms_0(acc_2[1U][0U], s_2[1U][0U], s2_1[1U][0U], sumA_2[1U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[1U][1U] = addTerms_0(acc8_0[1U][1U], s_2[1U][1U], s2_1[1U][1U], sumA_2[1U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[1U][1U] = addTerms_0(acc_2[1U][1U], s_2[1U][1U], s2_1[1U][1U], sumA_2[1U], sc_4[1U]);
+                        }
+                        _S93 = int(3);
                         break;
                     }
-                    if(_S88 != int(3))
+                    if(_S93 != int(3))
                     {
-                        _S87 = _S88;
+                        _S92 = _S93;
                         break;
                     }
-                    _S87 = int(2);
+                    _S92 = int(2);
                     break;
                 }
-                if(_S87 != int(2))
+                if(_S92 != int(2))
                 {
                     break;
                 }
@@ -5941,23 +6010,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(2U >= _S55)
                         {
-                            _S86 = int(1);
+                            _S91 = int(1);
                             break;
                         }
-                        acc_2[2U][0U] = addTerms_0(acc_2[2U][0U], s_2[2U][0U], s2_1[2U][0U], sumA_2[2U], sc_4[0U]);
-                        acc_2[2U][1U] = addTerms_0(acc_2[2U][1U], s_2[2U][1U], s2_1[2U][1U], sumA_2[2U], sc_4[1U]);
-                        _S86 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[2U][0U] = addTerms_0(acc8_0[2U][0U], s_2[2U][0U], s2_1[2U][0U], sumA_2[2U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[2U][0U] = addTerms_0(acc_2[2U][0U], s_2[2U][0U], s2_1[2U][0U], sumA_2[2U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[2U][1U] = addTerms_0(acc8_0[2U][1U], s_2[2U][1U], s2_1[2U][1U], sumA_2[2U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[2U][1U] = addTerms_0(acc_2[2U][1U], s_2[2U][1U], s2_1[2U][1U], sumA_2[2U], sc_4[1U]);
+                        }
+                        _S91 = int(3);
                         break;
                     }
-                    if(_S86 != int(3))
+                    if(_S91 != int(3))
                     {
-                        _S85 = _S86;
+                        _S90 = _S91;
                         break;
                     }
-                    _S85 = int(2);
+                    _S90 = int(2);
                     break;
                 }
-                if(_S85 != int(2))
+                if(_S90 != int(2))
                 {
                     break;
                 }
@@ -5967,23 +6050,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(3U >= _S55)
                         {
-                            _S84 = int(1);
+                            _S89 = int(1);
                             break;
                         }
-                        acc_2[3U][0U] = addTerms_0(acc_2[3U][0U], s_2[3U][0U], s2_1[3U][0U], sumA_2[3U], sc_4[0U]);
-                        acc_2[3U][1U] = addTerms_0(acc_2[3U][1U], s_2[3U][1U], s2_1[3U][1U], sumA_2[3U], sc_4[1U]);
-                        _S84 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[3U][0U] = addTerms_0(acc8_0[3U][0U], s_2[3U][0U], s2_1[3U][0U], sumA_2[3U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[3U][0U] = addTerms_0(acc_2[3U][0U], s_2[3U][0U], s2_1[3U][0U], sumA_2[3U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[3U][1U] = addTerms_0(acc8_0[3U][1U], s_2[3U][1U], s2_1[3U][1U], sumA_2[3U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[3U][1U] = addTerms_0(acc_2[3U][1U], s_2[3U][1U], s2_1[3U][1U], sumA_2[3U], sc_4[1U]);
+                        }
+                        _S89 = int(3);
                         break;
                     }
-                    if(_S84 != int(3))
+                    if(_S89 != int(3))
                     {
-                        _S83 = _S84;
+                        _S88 = _S89;
                         break;
                     }
-                    _S83 = int(2);
+                    _S88 = int(2);
                     break;
                 }
-                if(_S83 != int(2))
+                if(_S88 != int(2))
                 {
                     break;
                 }
@@ -5993,23 +6090,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(4U >= _S55)
                         {
-                            _S82 = int(1);
+                            _S87 = int(1);
                             break;
                         }
-                        acc_2[4U][0U] = addTerms_0(acc_2[4U][0U], s_2[4U][0U], s2_1[4U][0U], sumA_2[4U], sc_4[0U]);
-                        acc_2[4U][1U] = addTerms_0(acc_2[4U][1U], s_2[4U][1U], s2_1[4U][1U], sumA_2[4U], sc_4[1U]);
-                        _S82 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[4U][0U] = addTerms_0(acc8_0[4U][0U], s_2[4U][0U], s2_1[4U][0U], sumA_2[4U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[4U][0U] = addTerms_0(acc_2[4U][0U], s_2[4U][0U], s2_1[4U][0U], sumA_2[4U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[4U][1U] = addTerms_0(acc8_0[4U][1U], s_2[4U][1U], s2_1[4U][1U], sumA_2[4U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[4U][1U] = addTerms_0(acc_2[4U][1U], s_2[4U][1U], s2_1[4U][1U], sumA_2[4U], sc_4[1U]);
+                        }
+                        _S87 = int(3);
                         break;
                     }
-                    if(_S82 != int(3))
+                    if(_S87 != int(3))
                     {
-                        _S81 = _S82;
+                        _S86 = _S87;
                         break;
                     }
-                    _S81 = int(2);
+                    _S86 = int(2);
                     break;
                 }
-                if(_S81 != int(2))
+                if(_S86 != int(2))
                 {
                     break;
                 }
@@ -6019,23 +6130,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(5U >= _S55)
                         {
-                            _S80 = int(1);
+                            _S85 = int(1);
                             break;
                         }
-                        acc_2[5U][0U] = addTerms_0(acc_2[5U][0U], s_2[5U][0U], s2_1[5U][0U], sumA_2[5U], sc_4[0U]);
-                        acc_2[5U][1U] = addTerms_0(acc_2[5U][1U], s_2[5U][1U], s2_1[5U][1U], sumA_2[5U], sc_4[1U]);
-                        _S80 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[5U][0U] = addTerms_0(acc8_0[5U][0U], s_2[5U][0U], s2_1[5U][0U], sumA_2[5U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[5U][0U] = addTerms_0(acc_2[5U][0U], s_2[5U][0U], s2_1[5U][0U], sumA_2[5U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[5U][1U] = addTerms_0(acc8_0[5U][1U], s_2[5U][1U], s2_1[5U][1U], sumA_2[5U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[5U][1U] = addTerms_0(acc_2[5U][1U], s_2[5U][1U], s2_1[5U][1U], sumA_2[5U], sc_4[1U]);
+                        }
+                        _S85 = int(3);
                         break;
                     }
-                    if(_S80 != int(3))
+                    if(_S85 != int(3))
                     {
-                        _S79 = _S80;
+                        _S84 = _S85;
                         break;
                     }
-                    _S79 = int(2);
+                    _S84 = int(2);
                     break;
                 }
-                if(_S79 != int(2))
+                if(_S84 != int(2))
                 {
                     break;
                 }
@@ -6045,23 +6170,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(6U >= _S55)
                         {
-                            _S78 = int(1);
+                            _S83 = int(1);
                             break;
                         }
-                        acc_2[6U][0U] = addTerms_0(acc_2[6U][0U], s_2[6U][0U], s2_1[6U][0U], sumA_2[6U], sc_4[0U]);
-                        acc_2[6U][1U] = addTerms_0(acc_2[6U][1U], s_2[6U][1U], s2_1[6U][1U], sumA_2[6U], sc_4[1U]);
-                        _S78 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[6U][0U] = addTerms_0(acc8_0[6U][0U], s_2[6U][0U], s2_1[6U][0U], sumA_2[6U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[6U][0U] = addTerms_0(acc_2[6U][0U], s_2[6U][0U], s2_1[6U][0U], sumA_2[6U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[6U][1U] = addTerms_0(acc8_0[6U][1U], s_2[6U][1U], s2_1[6U][1U], sumA_2[6U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[6U][1U] = addTerms_0(acc_2[6U][1U], s_2[6U][1U], s2_1[6U][1U], sumA_2[6U], sc_4[1U]);
+                        }
+                        _S83 = int(3);
                         break;
                     }
-                    if(_S78 != int(3))
+                    if(_S83 != int(3))
                     {
-                        _S77 = _S78;
+                        _S82 = _S83;
                         break;
                     }
-                    _S77 = int(2);
+                    _S82 = int(2);
                     break;
                 }
-                if(_S77 != int(2))
+                if(_S82 != int(2))
                 {
                     break;
                 }
@@ -6071,23 +6210,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(7U >= _S55)
                         {
-                            _S76 = int(1);
+                            _S81 = int(1);
                             break;
                         }
-                        acc_2[7U][0U] = addTerms_0(acc_2[7U][0U], s_2[7U][0U], s2_1[7U][0U], sumA_2[7U], sc_4[0U]);
-                        acc_2[7U][1U] = addTerms_0(acc_2[7U][1U], s_2[7U][1U], s2_1[7U][1U], sumA_2[7U], sc_4[1U]);
-                        _S76 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[7U][0U] = addTerms_0(acc8_0[7U][0U], s_2[7U][0U], s2_1[7U][0U], sumA_2[7U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[7U][0U] = addTerms_0(acc_2[7U][0U], s_2[7U][0U], s2_1[7U][0U], sumA_2[7U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[7U][1U] = addTerms_0(acc8_0[7U][1U], s_2[7U][1U], s2_1[7U][1U], sumA_2[7U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[7U][1U] = addTerms_0(acc_2[7U][1U], s_2[7U][1U], s2_1[7U][1U], sumA_2[7U], sc_4[1U]);
+                        }
+                        _S81 = int(3);
                         break;
                     }
-                    if(_S76 != int(3))
+                    if(_S81 != int(3))
                     {
-                        _S75 = _S76;
+                        _S80 = _S81;
                         break;
                     }
-                    _S75 = int(2);
+                    _S80 = int(2);
                     break;
                 }
-                if(_S75 != int(2))
+                if(_S80 != int(2))
                 {
                     break;
                 }
@@ -6097,23 +6250,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(8U >= _S55)
                         {
-                            _S74 = int(1);
+                            _S79 = int(1);
                             break;
                         }
-                        acc_2[8U][0U] = addTerms_0(acc_2[8U][0U], s_2[8U][0U], s2_1[8U][0U], sumA_2[8U], sc_4[0U]);
-                        acc_2[8U][1U] = addTerms_0(acc_2[8U][1U], s_2[8U][1U], s2_1[8U][1U], sumA_2[8U], sc_4[1U]);
-                        _S74 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[8U][0U] = addTerms_0(acc8_0[8U][0U], s_2[8U][0U], s2_1[8U][0U], sumA_2[8U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[8U][0U] = addTerms_0(acc_2[8U][0U], s_2[8U][0U], s2_1[8U][0U], sumA_2[8U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[8U][1U] = addTerms_0(acc8_0[8U][1U], s_2[8U][1U], s2_1[8U][1U], sumA_2[8U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[8U][1U] = addTerms_0(acc_2[8U][1U], s_2[8U][1U], s2_1[8U][1U], sumA_2[8U], sc_4[1U]);
+                        }
+                        _S79 = int(3);
                         break;
                     }
-                    if(_S74 != int(3))
+                    if(_S79 != int(3))
                     {
-                        _S73 = _S74;
+                        _S78 = _S79;
                         break;
                     }
-                    _S73 = int(2);
+                    _S78 = int(2);
                     break;
                 }
-                if(_S73 != int(2))
+                if(_S78 != int(2))
                 {
                     break;
                 }
@@ -6123,23 +6290,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(9U >= _S55)
                         {
-                            _S72 = int(1);
+                            _S77 = int(1);
                             break;
                         }
-                        acc_2[9U][0U] = addTerms_0(acc_2[9U][0U], s_2[9U][0U], s2_1[9U][0U], sumA_2[9U], sc_4[0U]);
-                        acc_2[9U][1U] = addTerms_0(acc_2[9U][1U], s_2[9U][1U], s2_1[9U][1U], sumA_2[9U], sc_4[1U]);
-                        _S72 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[9U][0U] = addTerms_0(acc8_0[9U][0U], s_2[9U][0U], s2_1[9U][0U], sumA_2[9U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[9U][0U] = addTerms_0(acc_2[9U][0U], s_2[9U][0U], s2_1[9U][0U], sumA_2[9U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[9U][1U] = addTerms_0(acc8_0[9U][1U], s_2[9U][1U], s2_1[9U][1U], sumA_2[9U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[9U][1U] = addTerms_0(acc_2[9U][1U], s_2[9U][1U], s2_1[9U][1U], sumA_2[9U], sc_4[1U]);
+                        }
+                        _S77 = int(3);
                         break;
                     }
-                    if(_S72 != int(3))
+                    if(_S77 != int(3))
                     {
-                        _S71 = _S72;
+                        _S76 = _S77;
                         break;
                     }
-                    _S71 = int(2);
+                    _S76 = int(2);
                     break;
                 }
-                if(_S71 != int(2))
+                if(_S76 != int(2))
                 {
                     break;
                 }
@@ -6149,23 +6330,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(10U >= _S55)
                         {
-                            _S70 = int(1);
+                            _S75 = int(1);
                             break;
                         }
-                        acc_2[10U][0U] = addTerms_0(acc_2[10U][0U], s_2[10U][0U], s2_1[10U][0U], sumA_2[10U], sc_4[0U]);
-                        acc_2[10U][1U] = addTerms_0(acc_2[10U][1U], s_2[10U][1U], s2_1[10U][1U], sumA_2[10U], sc_4[1U]);
-                        _S70 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[10U][0U] = addTerms_0(acc8_0[10U][0U], s_2[10U][0U], s2_1[10U][0U], sumA_2[10U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[10U][0U] = addTerms_0(acc_2[10U][0U], s_2[10U][0U], s2_1[10U][0U], sumA_2[10U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[10U][1U] = addTerms_0(acc8_0[10U][1U], s_2[10U][1U], s2_1[10U][1U], sumA_2[10U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[10U][1U] = addTerms_0(acc_2[10U][1U], s_2[10U][1U], s2_1[10U][1U], sumA_2[10U], sc_4[1U]);
+                        }
+                        _S75 = int(3);
                         break;
                     }
-                    if(_S70 != int(3))
+                    if(_S75 != int(3))
                     {
-                        _S69 = _S70;
+                        _S74 = _S75;
                         break;
                     }
-                    _S69 = int(2);
+                    _S74 = int(2);
                     break;
                 }
-                if(_S69 != int(2))
+                if(_S74 != int(2))
                 {
                     break;
                 }
@@ -6175,23 +6370,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(11U >= _S55)
                         {
-                            _S68 = int(1);
+                            _S73 = int(1);
                             break;
                         }
-                        acc_2[11U][0U] = addTerms_0(acc_2[11U][0U], s_2[11U][0U], s2_1[11U][0U], sumA_2[11U], sc_4[0U]);
-                        acc_2[11U][1U] = addTerms_0(acc_2[11U][1U], s_2[11U][1U], s2_1[11U][1U], sumA_2[11U], sc_4[1U]);
-                        _S68 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[11U][0U] = addTerms_0(acc8_0[11U][0U], s_2[11U][0U], s2_1[11U][0U], sumA_2[11U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[11U][0U] = addTerms_0(acc_2[11U][0U], s_2[11U][0U], s2_1[11U][0U], sumA_2[11U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[11U][1U] = addTerms_0(acc8_0[11U][1U], s_2[11U][1U], s2_1[11U][1U], sumA_2[11U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[11U][1U] = addTerms_0(acc_2[11U][1U], s_2[11U][1U], s2_1[11U][1U], sumA_2[11U], sc_4[1U]);
+                        }
+                        _S73 = int(3);
                         break;
                     }
-                    if(_S68 != int(3))
+                    if(_S73 != int(3))
                     {
-                        _S67 = _S68;
+                        _S72 = _S73;
                         break;
                     }
-                    _S67 = int(2);
+                    _S72 = int(2);
                     break;
                 }
-                if(_S67 != int(2))
+                if(_S72 != int(2))
                 {
                     break;
                 }
@@ -6201,23 +6410,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(12U >= _S55)
                         {
-                            _S66 = int(1);
+                            _S71 = int(1);
                             break;
                         }
-                        acc_2[12U][0U] = addTerms_0(acc_2[12U][0U], s_2[12U][0U], s2_1[12U][0U], sumA_2[12U], sc_4[0U]);
-                        acc_2[12U][1U] = addTerms_0(acc_2[12U][1U], s_2[12U][1U], s2_1[12U][1U], sumA_2[12U], sc_4[1U]);
-                        _S66 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[12U][0U] = addTerms_0(acc8_0[12U][0U], s_2[12U][0U], s2_1[12U][0U], sumA_2[12U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[12U][0U] = addTerms_0(acc_2[12U][0U], s_2[12U][0U], s2_1[12U][0U], sumA_2[12U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[12U][1U] = addTerms_0(acc8_0[12U][1U], s_2[12U][1U], s2_1[12U][1U], sumA_2[12U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[12U][1U] = addTerms_0(acc_2[12U][1U], s_2[12U][1U], s2_1[12U][1U], sumA_2[12U], sc_4[1U]);
+                        }
+                        _S71 = int(3);
                         break;
                     }
-                    if(_S66 != int(3))
+                    if(_S71 != int(3))
                     {
-                        _S65 = _S66;
+                        _S70 = _S71;
                         break;
                     }
-                    _S65 = int(2);
+                    _S70 = int(2);
                     break;
                 }
-                if(_S65 != int(2))
+                if(_S70 != int(2))
                 {
                     break;
                 }
@@ -6227,23 +6450,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(13U >= _S55)
                         {
-                            _S64 = int(1);
+                            _S69 = int(1);
                             break;
                         }
-                        acc_2[13U][0U] = addTerms_0(acc_2[13U][0U], s_2[13U][0U], s2_1[13U][0U], sumA_2[13U], sc_4[0U]);
-                        acc_2[13U][1U] = addTerms_0(acc_2[13U][1U], s_2[13U][1U], s2_1[13U][1U], sumA_2[13U], sc_4[1U]);
-                        _S64 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[13U][0U] = addTerms_0(acc8_0[13U][0U], s_2[13U][0U], s2_1[13U][0U], sumA_2[13U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[13U][0U] = addTerms_0(acc_2[13U][0U], s_2[13U][0U], s2_1[13U][0U], sumA_2[13U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[13U][1U] = addTerms_0(acc8_0[13U][1U], s_2[13U][1U], s2_1[13U][1U], sumA_2[13U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[13U][1U] = addTerms_0(acc_2[13U][1U], s_2[13U][1U], s2_1[13U][1U], sumA_2[13U], sc_4[1U]);
+                        }
+                        _S69 = int(3);
                         break;
                     }
-                    if(_S64 != int(3))
+                    if(_S69 != int(3))
                     {
-                        _S63 = _S64;
+                        _S68 = _S69;
                         break;
                     }
-                    _S63 = int(2);
+                    _S68 = int(2);
                     break;
                 }
-                if(_S63 != int(2))
+                if(_S68 != int(2))
                 {
                     break;
                 }
@@ -6253,23 +6490,37 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(14U >= _S55)
                         {
-                            _S62 = int(1);
+                            _S67 = int(1);
                             break;
                         }
-                        acc_2[14U][0U] = addTerms_0(acc_2[14U][0U], s_2[14U][0U], s2_1[14U][0U], sumA_2[14U], sc_4[0U]);
-                        acc_2[14U][1U] = addTerms_0(acc_2[14U][1U], s_2[14U][1U], s2_1[14U][1U], sumA_2[14U], sc_4[1U]);
-                        _S62 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[14U][0U] = addTerms_0(acc8_0[14U][0U], s_2[14U][0U], s2_1[14U][0U], sumA_2[14U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[14U][0U] = addTerms_0(acc_2[14U][0U], s_2[14U][0U], s2_1[14U][0U], sumA_2[14U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[14U][1U] = addTerms_0(acc8_0[14U][1U], s_2[14U][1U], s2_1[14U][1U], sumA_2[14U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[14U][1U] = addTerms_0(acc_2[14U][1U], s_2[14U][1U], s2_1[14U][1U], sumA_2[14U], sc_4[1U]);
+                        }
+                        _S67 = int(3);
                         break;
                     }
-                    if(_S62 != int(3))
+                    if(_S67 != int(3))
                     {
-                        _S61 = _S62;
+                        _S66 = _S67;
                         break;
                     }
-                    _S61 = int(2);
+                    _S66 = int(2);
                     break;
                 }
-                if(_S61 != int(2))
+                if(_S66 != int(2))
                 {
                     break;
                 }
@@ -6279,29 +6530,43 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                     {
                         if(15U >= _S55)
                         {
-                            _S60 = int(1);
+                            _S65 = int(1);
                             break;
                         }
-                        acc_2[15U][0U] = addTerms_0(acc_2[15U][0U], s_2[15U][0U], s2_1[15U][0U], sumA_2[15U], sc_4[0U]);
-                        acc_2[15U][1U] = addTerms_0(acc_2[15U][1U], s_2[15U][1U], s2_1[15U][1U], sumA_2[15U], sc_4[1U]);
-                        _S60 = int(3);
+                        if(_S63)
+                        {
+                            acc8_0[15U][0U] = addTerms_0(acc8_0[15U][0U], s_2[15U][0U], s2_1[15U][0U], sumA_2[15U], sc_4[0U]);
+                        }
+                        else
+                        {
+                            acc_2[15U][0U] = addTerms_0(acc_2[15U][0U], s_2[15U][0U], s2_1[15U][0U], sumA_2[15U], sc_4[0U]);
+                        }
+                        if(_S63)
+                        {
+                            acc8_0[15U][1U] = addTerms_0(acc8_0[15U][1U], s_2[15U][1U], s2_1[15U][1U], sumA_2[15U], sc_4[1U]);
+                        }
+                        else
+                        {
+                            acc_2[15U][1U] = addTerms_0(acc_2[15U][1U], s_2[15U][1U], s2_1[15U][1U], sumA_2[15U], sc_4[1U]);
+                        }
+                        _S65 = int(3);
                         break;
                     }
-                    if(_S60 != int(3))
+                    if(_S65 != int(3))
                     {
-                        _S59 = _S60;
+                        _S64 = _S65;
                         break;
                     }
-                    _S59 = int(2);
+                    _S64 = int(2);
                     break;
                 }
-                if(_S59 != int(2))
+                if(_S64 != int(2))
                 {
                     break;
                 }
                 break;
             }
-            i_2 = i_2 + 32U;
+            i_2 = bl_1;
         }
     }
     i_2 = 0U;
@@ -6314,9 +6579,27 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
         {
             break;
         }
-        (*(&kernelContext_14)->red_0)[0U][lid_0] = acc_2[i_2][0U];
-        (*(&kernelContext_14)->red_0)[1U][lid_0] = acc_2[i_2][1U];
-        w_11 = 16U;
+        float _S119;
+        if(QTPC_0 == 8U)
+        {
+            _S119 = acc_2[i_2][0U] + acc8_0[i_2][0U];
+        }
+        else
+        {
+            _S119 = acc_2[i_2][0U];
+        }
+        (*(&kernelContext_14)->red_0)[0U][lid_0] = _S119;
+        float _S120;
+        if(QTPC_0 == 8U)
+        {
+            _S120 = acc_2[i_2][1U] + acc8_0[i_2][1U];
+        }
+        else
+        {
+            _S120 = acc_2[i_2][1U];
+        }
+        (*(&kernelContext_14)->red_0)[1U][lid_0] = _S120;
+        w_11 = QTPC_0 / 2U;
         for(;;)
         {
             if(w_11 > 0U)
@@ -6329,9 +6612,9 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if(lane_0 < w_11)
             {
-                uint _S114 = lid_0 + w_11;
-                (*(&kernelContext_14)->red_0)[0U][lid_0] = (*(&kernelContext_14)->red_0)[0U][lid_0] + (*(&kernelContext_14)->red_0)[0U][_S114];
-                (*(&kernelContext_14)->red_0)[1U][lid_0] = (*(&kernelContext_14)->red_0)[1U][lid_0] + (*(&kernelContext_14)->red_0)[1U][_S114];
+                uint _S121 = lid_0 + w_11;
+                (*(&kernelContext_14)->red_0)[0U][lid_0] = (*(&kernelContext_14)->red_0)[0U][lid_0] + (*(&kernelContext_14)->red_0)[0U][_S121];
+                (*(&kernelContext_14)->red_0)[1U][lid_0] = (*(&kernelContext_14)->red_0)[1U][lid_0] + (*(&kernelContext_14)->red_0)[1U][_S121];
             }
             w_11 = w_11 / 2U;
         }
@@ -6340,16 +6623,16 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
         {
             if(col0_0 < ((&kernelContext_14)->p_0->n_1))
             {
-                float _S115 = (*(&kernelContext_14)->red_0)[0U][lid_0];
-                thread GemmProblem_0 _S116 = _S54;
-                gemmStore_0(&_S116, i_2, col0_0, _S115, &kernelContext_14);
+                float _S122 = (*(&kernelContext_14)->red_0)[0U][lid_0];
+                thread GemmProblem_0 _S123 = _S54;
+                gemmStore_0(&_S123, i_2, col0_0, _S122, &kernelContext_14);
             }
-            uint _S117 = col0_0 + 1U;
-            if(_S117 < ((&kernelContext_14)->p_0->n_1))
+            uint _S124 = col0_0 + 1U;
+            if(_S124 < ((&kernelContext_14)->p_0->n_1))
             {
-                float _S118 = (*(&kernelContext_14)->red_0)[1U][lid_0];
-                thread GemmProblem_0 _S119 = _S54;
-                gemmStore_0(&_S119, i_2, _S117, _S118, &kernelContext_14);
+                float _S125 = (*(&kernelContext_14)->red_0)[1U][lid_0];
+                thread GemmProblem_0 _S126 = _S54;
+                gemmStore_0(&_S126, i_2, _S124, _S125, &kernelContext_14);
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);

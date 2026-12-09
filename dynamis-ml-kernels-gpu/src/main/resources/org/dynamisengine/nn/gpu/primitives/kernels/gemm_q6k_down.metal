@@ -4,6 +4,8 @@
 #include <metal_math>
 #include <metal_texture>
 using namespace metal;
+constant uint fc_TPC_0 [[function_constant(4)]];
+constant uint TPC_0 = is_function_constant_defined(fc_TPC_0) ? fc_TPC_0 : 16U;
 float readHalf_0(uint x_0)
 {
     return (as_type<half>((ushort)((x_0 & 65535U))));
@@ -51,34 +53,41 @@ float contribute_0(uint row_0, uint unit_0, uint4 a0_0, uint4 a1_0, uint4 a2_0, 
     (&kernelContext_1)->output_0 = output_1;
     (&kernelContext_1)->residual_0 = residual_1;
     uint _S6 = group_0.x;
-    bool _S7;
-    if(_S6 >= 2048U)
+    uint _S7 = 64U / TPC_0;
+    uint _S8 = 4096U / _S7;
+    bool _S9;
+    if(_S6 >= _S8)
     {
-        _S7 = true;
+        _S9 = true;
     }
     else
     {
-        _S7 = (group_0.y) != 0U;
+        _S9 = (group_0.y) != 0U;
     }
-    if(_S7)
+    if(_S9)
     {
-        _S7 = true;
+        _S9 = true;
     }
     else
     {
-        _S7 = (group_0.z) != 0U;
+        _S9 = (group_0.z) != 0U;
     }
-    if(_S7)
+    if(_S9)
     {
         return;
     }
-    uint _S8 = thread_0.x;
-    uint lane_0 = _S8 & 31U;
-    uint row_1 = _S6 * 2U + _S8 / 32U;
+    uint _S10 = thread_0.x;
+    uint lane_0 = _S10 % TPC_0;
+    uint _S11 = 64U / TPC_0;
+    uint _S12 = _S6 * _S11;
+    uint _S13 = _S10 / TPC_0;
+    uint row_1 = _S12 + _S13;
+    float acc8_0 = 0.0;
     float acc_1 = 0.0;
     uint unit_1 = lane_0;
     for(;;)
     {
+        uint unit_2 = unit_1 + TPC_0;
         if(unit_1 < 448U)
         {
         }
@@ -86,25 +95,45 @@ float contribute_0(uint row_0, uint unit_0, uint4 a0_0, uint4 a1_0, uint4 a2_0, 
         {
             break;
         }
-        uint _S9 = 4U * unit_1;
-        float _S10 = contribute_0(row_1, unit_1, (&kernelContext_1)->activations_0[_S9], (&kernelContext_1)->activations_0[_S9 + 1U], (&kernelContext_1)->activations_0[_S9 + 2U], (&kernelContext_1)->activations_0[_S9 + 3U], 0.0, acc_1, &kernelContext_1);
-        uint unit_2 = unit_1 + 32U;
-        acc_1 = _S10;
+        uint _S14 = 4U * unit_1;
+        uint4 a0_1 = (&kernelContext_1)->activations_0[_S14];
+        uint4 a1_1 = (&kernelContext_1)->activations_0[_S14 + 1U];
+        uint4 a2_1 = (&kernelContext_1)->activations_0[_S14 + 2U];
+        uint4 a3_1 = (&kernelContext_1)->activations_0[_S14 + 3U];
+        if((unit_1 % 16U) >= TPC_0)
+        {
+            float _S15 = contribute_0(row_1, unit_1, a0_1, a1_1, a2_1, a3_1, 0.0, acc8_0, &kernelContext_1);
+            acc8_0 = _S15;
+        }
+        else
+        {
+            float _S16 = contribute_0(row_1, unit_1, a0_1, a1_1, a2_1, a3_1, 0.0, acc_1, &kernelContext_1);
+            acc_1 = _S16;
+        }
         unit_1 = unit_2;
     }
-    float _S11 = (simd_shuffle((acc_1), ushort((int((lane_0 + 16U) & 31U)))));
-    float acc_2 = acc_1 + _S11;
-    float _S12 = (simd_shuffle((acc_2), ushort((int((lane_0 + 8U) & 31U)))));
-    float acc_3 = acc_2 + _S12;
-    float _S13 = (simd_shuffle((acc_3), ushort((int((lane_0 + 4U) & 31U)))));
-    float acc_4 = acc_3 + _S13;
-    float _S14 = (simd_shuffle((acc_4), ushort((int((lane_0 + 2U) & 31U)))));
-    float acc_5 = acc_4 + _S14;
-    float _S15 = (simd_shuffle((acc_5), ushort((int((lane_0 + 1U) & 31U)))));
-    float acc_6 = acc_5 + _S15;
+    uint base_1 = (_S10 & 31U) - lane_0;
+    if(TPC_0 == 16U)
+    {
+        float _S17 = (simd_shuffle((acc_1), ushort((int(base_1 + ((lane_0 + 8U) & 15U))))));
+        acc_1 = acc_1 + _S17;
+    }
+    else
+    {
+        acc_1 = acc_1 + acc8_0;
+    }
+    uint _S18 = (lane_0 + 4U) % TPC_0;
+    float _S19 = (simd_shuffle((acc_1), ushort((int(base_1 + _S18)))));
+    float acc_2 = acc_1 + _S19;
+    uint _S20 = (lane_0 + 2U) % TPC_0;
+    float _S21 = (simd_shuffle((acc_2), ushort((int(base_1 + _S20)))));
+    float acc_3 = acc_2 + _S21;
+    uint _S22 = (lane_0 + 1U) % TPC_0;
+    float _S23 = (simd_shuffle((acc_3), ushort((int(base_1 + _S22)))));
+    float acc_4 = acc_3 + _S23;
     if(lane_0 == 0U)
     {
-        *((&kernelContext_1)->output_0+row_1) = half(acc_6 + float((&kernelContext_1)->residual_0[row_1]));
+        *((&kernelContext_1)->output_0+row_1) = half(acc_4 + float((&kernelContext_1)->residual_0[row_1]));
     }
     return;
 }

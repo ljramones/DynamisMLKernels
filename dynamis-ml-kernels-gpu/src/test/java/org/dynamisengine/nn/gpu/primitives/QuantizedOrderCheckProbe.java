@@ -45,7 +45,13 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * dealt to L lanes (unit u to lane u % L), each lane adds its units' terms in order, and the lanes combine in a fixed
  * tree. Within a unit, s is either one k-ordered fma chain or, with {@code P}, 4 partials of 8 elements combined as
  * (p0 + p1) + (p2 + p3); Q6K's two 16-element halves each take (p0 + p1) and (p2 + p3). {@code EMU_L32} is today's
- * SKINNY order: the probe requires it to match the device's SKINNY bit for bit, which validates the emulation.
+ * v1 SKINNY order; it matched v1's device SKINNY in every output (2026-12-09), which validated the emulation.
+ * {@code EMU_L16} is contract v2's C2.1 order (16 accumulators).
+ * <p>
+ * {@link #kernelsEqualContractOrder} checks every C2.1 kernel against {@code EMU_L16} bit for bit on the same operands,
+ * in both thread mappings (16 threads per output, or 8 with two accumulators each): SKINNY at FP32 output for m = 16,
+ * 4 and 1; the fixed packed K/V and down kernels at FP16 output; the fused up/gate kernel against the separate SKINNY
+ * up and SwiGLU gate it replaces.
  * <p>
  * Run: {@code -Dcompute.metal.required=true -Dphase2a.operands=FILE.goq [-Dphase2a.orders=SKINNY,TILED,EMU_L32,...]
  * -Dtest=QuantizedOrderCheckProbe}. The report goes to {@code target/order-check/report.md}.
@@ -77,7 +83,7 @@ class QuantizedOrderCheckProbe {
 
     @Test void ordersAgainstExactProducts() throws IOException {
         var groups = read(Path.of(System.getProperty("phase2a.operands")));
-        var orders = Arrays.stream(System.getProperty("phase2a.orders", "SKINNY,TILED,EMU_L32,EMU_L16,EMU_L8,EMU_L16P,EMU_L8P").split(",")).toList();
+        var orders = Arrays.stream(System.getProperty("phase2a.orders", "SKINNY,TILED,EMU_L16").split(",")).toList();
         Map<String, Map<String, Errors>> classes = new LinkedHashMap<>();
         long emulationMismatches = 0;
         for (var g : groups) {
@@ -92,7 +98,7 @@ class QuantizedOrderCheckProbe {
                         ? emulate(w, g.packed(), g.rows(), Integer.parseInt(order.substring(5).replace("P", "")), order.endsWith("P"))
                         : run(QuantizedGemm.Algorithm.valueOf(order), w, g.packed(), g.rows());
                 if (order.equals("SKINNY")) skinny = got;
-                if (order.equals("EMU_L32") && skinny != null)
+                if (order.equals("EMU_L16") && skinny != null)
                     for (int i = 0; i < m; i++) for (int j = 0; j < n; j++)
                         if (Float.floatToRawIntBits(got[i][j]) != Float.floatToRawIntBits(skinny[i][j])) emulationMismatches++;
                 double[] errors = new double[m * n];
@@ -106,7 +112,7 @@ class QuantizedOrderCheckProbe {
         }
         var report = new StringBuilder("# Quantized GEMV order check\n\nOperands: `" + Path.of(System.getProperty("phase2a.operands")).getFileName()
                 + "`. Errors are in units of u·Σ|a||w|. The ratios are against TILED, the single sequential chain. "
-                + "Emulated L32 against device SKINNY: " + emulationMismatches + " differing outputs.\n\n"
+                + "Emulated L16 (contract v2 C2.1) against device SKINNY: " + emulationMismatches + " differing outputs.\n\n"
                 + "| Shape class / weight | Order | Mean | p99 | Max | Mean / chain | Max / chain |\n|---|---|---:|---:|---:|---:|---:|\n");
         for (var entry : classes.entrySet()) {
             Map<String, double[]> stats = new LinkedHashMap<>();
@@ -126,7 +132,127 @@ class QuantizedOrderCheckProbe {
         Files.createDirectories(out);
         Files.writeString(out.resolve("report.md"), report);
         System.out.println(report);
-        org.junit.jupiter.api.Assertions.assertEquals(0, emulationMismatches, "the L32 emulation must equal device SKINNY bit for bit");
+        if (orders.contains("SKINNY") && orders.contains("EMU_L16"))
+            org.junit.jupiter.api.Assertions.assertEquals(0, emulationMismatches, "device SKINNY must equal the EMU_L16 order bit for bit");
+    }
+
+    /** Every C2.1 kernel, in both thread mappings, equals EMU_L16 bit for bit on the captured operands. */
+    @Test void kernelsEqualContractOrder() throws IOException {
+        var groups = read(Path.of(System.getProperty("phase2a.operands")));
+        var report = new StringBuilder("# C2.1 kernels against EMU_L16\n\n| Weight | Kernel | Threads per output | Outputs | Differing |\n|---|---|---:|---:|---:|\n");
+        long differing = 0;
+        int saved = QuantizedGemm.skinnyThreads, savedPacked = QuantizedGemm.packedThreads, savedFused = QuantizedGemm.fusedThreads;
+        try {
+            Map<String, float[][]> emulated = new LinkedHashMap<>();
+            for (var g : groups) emulated.put(g.name(), emulate(g.matrix(), g.packed(), g.rows(), 16, false));
+            for (int threads : new int[] {16, 8}) {
+                QuantizedGemm.skinnyThreads = threads;
+                QuantizedGemm.packedThreads = threads;
+                QuantizedGemm.fusedThreads = threads;
+                for (var g : groups) {
+                    var w = g.matrix();
+                    float[][] want = emulated.get(g.name());
+                    int m = g.rows().length, n = w.rows();
+                    // SKINNY at FP32 output: all rows (QROWS 16), the first 4 (QROWS 4), and each row alone (QROWS 1)
+                    long bad = differing(run(QuantizedGemm.Algorithm.SKINNY, w, g.packed(), g.rows()), want, 0);
+                    bad += differing(run(QuantizedGemm.Algorithm.SKINNY, w, g.packed(), Arrays.copyOf(g.rows(), 4)), want, 0);
+                    for (int i = 0; i < m; i++)
+                        bad += differing(run(QuantizedGemm.Algorithm.SKINNY, w, g.packed(), new short[][] {g.rows()[i]}), want, i);
+                    report.append(String.format("| %s | SKINNY m = %d, 4, 1 | %d | %d | %d |%n", g.name(), m, threads, (long) (m + 4 + m) * n, bad));
+                    differing += bad;
+                    boolean kv = n == 1024 && w.cols() == 4096, down = n == 4096 && w.cols() == 14336;
+                    if (kv || down) {
+                        long packedBad = 0;
+                        for (int i = 0; i < m; i++) {
+                            short[] got = runPacked(w, g.packed(), g.rows()[i], down);
+                            for (int j = 0; j < n; j++)
+                                if (got[j] != Float.floatToFloat16(want[i][j] + 0f)) packedBad++;
+                        }
+                        report.append(String.format("| %s | packed %s | %d | %d | %d |%n", g.name(), kv ? "K/V" : "down", threads, (long) m * n, packedBad));
+                        differing += packedBad;
+                    }
+                    if (g.name().endsWith("ffn_up.weight")) {
+                        var gate = groups.stream().filter(o -> o.name().equals(g.name().replace("ffn_up", "ffn_gate"))).findFirst().orElseThrow();
+                        long fusedBad = 0;
+                        for (int i = 0; i < m; i++) {
+                            if (!Arrays.equals(g.rows()[i], gate.rows()[i])) throw new IllegalStateException("up and gate inputs differ at row " + i);
+                            short[][] got = runFused(w, g.packed(), gate.packed(), g.rows()[i]);
+                            for (int j = 0; j < n; j++) {
+                                if (got[0][j] != Float.floatToFloat16(want[i][j])) fusedBad++;   // the separate up, FP16
+                                if (got[1][j] != got[2][j]) fusedBad++;                            // fused against up + SwiGLU gate
+                            }
+                        }
+                        report.append(String.format("| %s + gate | fused up/gate | %d | %d | %d |%n", g.name(), threads, 2L * m * n, fusedBad));
+                        differing += fusedBad;
+                    }
+                }
+                System.out.println("threads per output " + threads + ": " + differing + " differing so far");
+            }
+        } finally {
+            QuantizedGemm.skinnyThreads = saved;
+            QuantizedGemm.packedThreads = savedPacked;
+            QuantizedGemm.fusedThreads = savedFused;
+        }
+        report.append("\nTotal differing: ").append(differing).append('\n');
+        Path out = Path.of("target/order-check");
+        Files.createDirectories(out);
+        Files.writeString(out.resolve("kernels-v2.md"), report);
+        System.out.println(report);
+        org.junit.jupiter.api.Assertions.assertEquals(0, differing, "every C2.1 kernel must equal EMU_L16 bit for bit");
+    }
+
+    static long differing(float[][] got, float[][] want, int firstRow) {
+        long bad = 0;
+        for (int i = 0; i < got.length; i++)
+            for (int j = 0; j < got[i].length; j++)
+                if (Float.floatToRawIntBits(got[i][j]) != Float.floatToRawIntBits(want[firstRow + i][j])) bad++;
+        return bad;
+    }
+
+    /** The fixed packed K/V or down kernel on one row (down with a zero residual), FP16 output; checks it was routed there. */
+    short[] runPacked(QuantizedMatrix w, byte[] packed, short[] row, boolean down) {
+        int n = w.rows(), k = w.cols();
+        var shape = GemmF16.Shape.ofTransposedB(1, n, k, 1, 0);
+        try (var gemm = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16);
+             var gw = buffer(packed.length); var ga = buffer(2L * k); var gc = buffer(2L * n); var gr = buffer(2L * n); var e = device.encoder()) {
+            e.profile().upload(gw, packed).upload(ga, halfBytes(row)).fill(gr, 0);
+            if (down) gemm.encode(e, ga, w, gw, gc, shape, GemmF16.Epilogue.NONE.withResidual(), null, null, gr);
+            else gemm.encode(e, ga, w, gw, gc, shape);
+            var read = e.download(gc);
+            try (var s = device.queue().submit(e)) {
+                assertTrue(s.await(WAIT));
+                String label = s.dispatchTimings().getFirst().label();
+                if (!label.startsWith("qgemm.skinny.q")) throw new IllegalStateException("not routed to a packed kernel: " + label);
+            }
+            short[] out = new short[n];
+            ByteBuffer.wrap(read.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out);
+            return out;
+        }
+    }
+
+    /** {separate SKINNY up (FP16), separate SKINNY gate with the SwiGLU epilogue on that up, fused up/gate}, one row. */
+    short[][] runFused(QuantizedMatrix w, byte[] up, byte[] gate, short[] row) {
+        int n = w.rows(), k = w.cols();
+        var shape = GemmF16.Shape.ofTransposedB(1, n, k, 1, 0);
+        try (var gemm = QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, GemmF16.Input.FP16, Precision.FP16);
+             var ga = buffer(2L * k); var uw = buffer(up.length); var gw = buffer(gate.length);
+             var gu = buffer(2L * n); var separate = buffer(2L * n); var fused = buffer(2L * n); var e = device.encoder()) {
+            e.upload(ga, halfBytes(row)).upload(uw, up).upload(gw, gate);
+            gemm.encode(e, ga, w, uw, gu, shape);
+            gemm.encode(e, ga, w, gw, separate, shape, GemmF16.Epilogue.swiGlu(), null, gu, null);
+            gemm.encodeFusedQ4kUpGate(e, ga, w, uw, w, gw, fused);
+            var reads = List.of(e.download(gu), e.download(separate), e.download(fused));
+            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+            short[][] out = new short[3][n];
+            for (int t = 0; t < 3; t++) ByteBuffer.wrap(reads.get(t).bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out[t]);
+            return out;
+        }
+    }
+
+    static byte[] halfBytes(short[] values) {
+        var b = ByteBuffer.allocate(2 * values.length).order(ByteOrder.LITTLE_ENDIAN);
+        for (short v : values) b.putShort(v);
+        return b.array();
     }
 
     /** FP32 emulation of an L-lane quantized GEMV order (see the class comment); rows x n outputs. */
