@@ -6,7 +6,7 @@ routing|attention paged 4097|attention.decode.exact256|dynamisgpu.primitives.att
 routing|attention paged 4224|attention.combine|dynamisgpu.primitives.attn_combine|attn_combine|{}
 routing|attention paged 4224|attention.decode.exact256|dynamisgpu.primitives.attn_decode_wave_128_full256|attn_decode_wave_128_full256|{0=4, 1=0}
 routing|attention paged 4225|attention.combine|dynamisgpu.primitives.attn_combine|attn_combine|{}
-routing|attention paged 4225|attention.decode|dynamisgpu.primitives.attn_decode_wave_128|attn_decode_wave_128|{0=4, 1=0}
+routing|attention paged 4225|attention.decode.exact256|dynamisgpu.primitives.attn_decode_wave_128_full256|attn_decode_wave_128_full256|{0=4, 1=0}
 routing|attention paged 512|attention.decode.short|dynamisgpu.primitives.attn_decode_short|attn_decode_128_direct|{}
 routing|attention staging 2048|attention.backward.dot|dynamisgpu.primitives.attn_bwd_dot_h|attn_bwd_dot_h|{}
 routing|attention staging 2048|attention.backward.kv.simdgroup|dynamisgpu.primitives.attn_bwd_simdgroup_fast|attn_bwd_kv_128_simdgroup|{}

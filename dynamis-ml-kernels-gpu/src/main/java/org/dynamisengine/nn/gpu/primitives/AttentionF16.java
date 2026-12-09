@@ -499,9 +499,9 @@ public final class AttentionF16 implements AutoCloseable {
         return longMetalDecode && subgroups && pageSize == 64 && lengths == null && output() == Precision.FP16
                 && s.queries() == 1 && s.heads() == 32 && s.kvHeads() == 8 && s.headDim() == 128 && s.causal()
                 && s.scale() == (float) (1.0 / Math.sqrt(128.0))
-                && ((s.keys() >= 4_097 && s.keys() <= 4_224)
-                    || (s.keys() >= 24_575 && s.keys() <= 24_702)
-                    || (s.keys() >= 32_769 && s.keys() <= 33_280));
+                // every depth whose split is whole 256-key ranges (4,097 to 262,144 keys); the kernel is byte-equal
+                // to the generic decode, so this only chooses speed (it was limited to the benchmark depths before 0.1.1)
+                && split(s, true)[1] == 256;
     }
 
     private GpuComputePipeline fullPartition;

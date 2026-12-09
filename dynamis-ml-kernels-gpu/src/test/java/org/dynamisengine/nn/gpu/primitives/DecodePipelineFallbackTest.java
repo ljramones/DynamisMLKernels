@@ -75,9 +75,11 @@ class DecodePipelineFallbackTest {
              var exact = fast.call(() -> AttentionF16.create(device, Precision.FP16));
              var pinned = reproducible.call(() -> AttentionF16.create(device, Precision.FP16));
              var fp32 = fast.call(() -> AttentionF16.create(device, Precision.FP32))) {
-            for (int keys : new int[] {4_096, 4_225, 24_574, 24_703, 32_768, 33_281})
+            // 128-key ranges up to 4,096 keys keep the generic kernel; every depth with 256-key ranges takes the exact one
+            for (int keys : new int[] {1_024, 4_096})
                 assertEquals("attention.decode", reproducible.call(() -> pagedDispatch(driver, device, exact, keys, 64, false)));
-            for (int keys : new int[] {4_097, 4_160, 4_224, 24_575, 24_576, 24_577, 24_702, 32_769, 32_896, 32_897, 33_024, 33_025, 33_280})
+            for (int keys : new int[] {4_097, 4_160, 4_224, 4_225, 8_192, 16_000, 24_574, 24_575, 24_703, 31_873, 32_768,
+                    32_769, 33_280, 33_281, 65_536})
                 assertEquals("attention.decode.exact256", reproducible.call(() -> pagedDispatch(driver, device, exact, keys, 64, false)));
             assertEquals("attention.decode", fast.call(() -> pagedDispatch(driver, device, pinned, 32769, 64, false)));
             assertEquals("attention.decode", pagedDispatch(driver, device, exact, 32769, 64, true));
@@ -86,6 +88,13 @@ class DecodePipelineFallbackTest {
             assertEquals(1, driver.attempts.stream().filter(a -> a.equals("attn_decode_wave_128_full256/4")).count());
         }
         assertEquals(1, driver.releasedExact);
+    }
+
+    @Test void exactPagedDecodeRangesEndWhereTheSplitWidens() {
+        for (int keys : new int[] {4_097, 131_072, 262_144})
+            assertEquals(256, AttentionF16.split(new AttentionF16.Shape(32, 1, keys, 128, (float) (1 / Math.sqrt(128)), true, 8, keys), true)[1]);
+        assertEquals(128, AttentionF16.split(new AttentionF16.Shape(32, 1, 4_096, 128, (float) (1 / Math.sqrt(128)), true, 8, 4_096), true)[1]);
+        assertEquals(384, AttentionF16.split(new AttentionF16.Shape(32, 1, 262_145, 128, (float) (1 / Math.sqrt(128)), true, 8, 262_145), true)[1]);
     }
 
     @Test void exactPagedDecodeRespectsAdapterAndPipelineSupport() {
