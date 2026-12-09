@@ -41,7 +41,13 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * sequential chain: each 32-element unit in order, then the units in order. The C2.1 admission rule takes a candidate
  * if both ratios are ≤ 0.5 for every shape class.
  * <p>
- * Run: {@code -Dcompute.metal.required=true -Dphase2a.operands=FILE.goq [-Dphase2a.orders=SKINNY,TILED]
+ * Candidate orders that have no kernel yet are emulated exactly on the CPU in FP32 ({@code EMU_L<lanes>[P]}). Units are
+ * dealt to L lanes (unit u to lane u % L), each lane adds its units' terms in order, and the lanes combine in a fixed
+ * tree. Within a unit, s is either one k-ordered fma chain or, with {@code P}, 4 partials of 8 elements combined as
+ * (p0 + p1) + (p2 + p3); Q6K's two 16-element halves each take (p0 + p1) and (p2 + p3). {@code EMU_L32} is today's
+ * SKINNY order: the probe requires it to match the device's SKINNY bit for bit, which validates the emulation.
+ * <p>
+ * Run: {@code -Dcompute.metal.required=true -Dphase2a.operands=FILE.goq [-Dphase2a.orders=SKINNY,TILED,EMU_L32,...]
  * -Dtest=QuantizedOrderCheckProbe}. The report goes to {@code target/order-check/report.md}.
  */
 @EnabledIfSystemProperty(named = "compute.metal.required", matches = "true")
@@ -71,17 +77,24 @@ class QuantizedOrderCheckProbe {
 
     @Test void ordersAgainstExactProducts() throws IOException {
         var groups = read(Path.of(System.getProperty("phase2a.operands")));
-        var orders = Arrays.stream(System.getProperty("phase2a.orders", "SKINNY,TILED").split(","))
-                .map(QuantizedGemm.Algorithm::valueOf).toList();
-        Map<String, Map<QuantizedGemm.Algorithm, Errors>> classes = new LinkedHashMap<>();
+        var orders = Arrays.stream(System.getProperty("phase2a.orders", "SKINNY,TILED,EMU_L32,EMU_L16,EMU_L8,EMU_L16P,EMU_L8P").split(",")).toList();
+        Map<String, Map<String, Errors>> classes = new LinkedHashMap<>();
+        long emulationMismatches = 0;
         for (var g : groups) {
             var w = g.matrix();
             int n = w.rows(), k = w.cols(), m = g.rows().length;
             double[][] exact = new double[m][n], scale = new double[m][n];
             exactProducts(w, g.packed(), g.rows(), exact, scale);
             String shapeClass = "k=" + k;
+            float[][] skinny = null;
             for (var order : orders) {
-                float[][] got = run(order, w, g.packed(), g.rows());
+                float[][] got = order.startsWith("EMU_L")
+                        ? emulate(w, g.packed(), g.rows(), Integer.parseInt(order.substring(5).replace("P", "")), order.endsWith("P"))
+                        : run(QuantizedGemm.Algorithm.valueOf(order), w, g.packed(), g.rows());
+                if (order.equals("SKINNY")) skinny = got;
+                if (order.equals("EMU_L32") && skinny != null)
+                    for (int i = 0; i < m; i++) for (int j = 0; j < n; j++)
+                        if (Float.floatToRawIntBits(got[i][j]) != Float.floatToRawIntBits(skinny[i][j])) emulationMismatches++;
                 double[] errors = new double[m * n];
                 for (int i = 0; i < m; i++)
                     for (int j = 0; j < n; j++)
@@ -92,16 +105,17 @@ class QuantizedOrderCheckProbe {
             System.out.println("scored " + g.name() + " " + w.format() + " " + n + "x" + k + " x" + m);
         }
         var report = new StringBuilder("# Quantized GEMV order check\n\nOperands: `" + Path.of(System.getProperty("phase2a.operands")).getFileName()
-                + "`. Errors are in units of u·Σ|a||w|. The ratios are against TILED, the single sequential chain.\n\n"
+                + "`. Errors are in units of u·Σ|a||w|. The ratios are against TILED, the single sequential chain. "
+                + "Emulated L32 against device SKINNY: " + emulationMismatches + " differing outputs.\n\n"
                 + "| Shape class / weight | Order | Mean | p99 | Max | Mean / chain | Max / chain |\n|---|---|---:|---:|---:|---:|---:|\n");
         for (var entry : classes.entrySet()) {
-            Map<QuantizedGemm.Algorithm, double[]> stats = new LinkedHashMap<>();
+            Map<String, double[]> stats = new LinkedHashMap<>();
             for (var oe : entry.getValue().entrySet()) {
                 double[] all = oe.getValue().sorted();
                 double mean = Arrays.stream(all).average().orElse(0);
                 stats.put(oe.getKey(), new double[] {mean, all[(int) Math.min(all.length - 1, Math.floor(0.99 * all.length))], all[all.length - 1]});
             }
-            double[] chain = stats.get(QuantizedGemm.Algorithm.TILED);
+            double[] chain = stats.get("TILED");
             for (var se : stats.entrySet()) {
                 double[] s = se.getValue();
                 report.append(String.format("| %s | %s | %.3f | %.2f | %.2f | %s | %s |%n", entry.getKey(), se.getKey(), s[0], s[1], s[2],
@@ -112,6 +126,82 @@ class QuantizedOrderCheckProbe {
         Files.createDirectories(out);
         Files.writeString(out.resolve("report.md"), report);
         System.out.println(report);
+        org.junit.jupiter.api.Assertions.assertEquals(0, emulationMismatches, "the L32 emulation must equal device SKINNY bit for bit");
+    }
+
+    /** FP32 emulation of an L-lane quantized GEMV order (see the class comment); rows x n outputs. */
+    static float[][] emulate(QuantizedMatrix w, byte[] packed, short[][] rows, int lanes, boolean pairwise) {
+        int n = w.rows(), k = w.cols(), m = rows.length, units = k / 32;
+        var format = w.format();
+        if (format != Format.Q4K && format != Format.Q6K) throw new IllegalArgumentException("emulation covers Q4K and Q6K: " + format);
+        float[][] a = new float[m][k];
+        for (int i = 0; i < m; i++) for (int q = 0; q < k; q++) a[i][q] = Float.float16ToFloat(rows[i][q]);
+        float[][] out = new float[m][n];
+        IntStream.range(0, n).parallel().forEach(j -> {
+            float[] codes = new float[k];
+            for (int q = 0; q < k; q++) codes[q] = w.code(packed, j, q);
+            float[] d0 = new float[units], d1 = new float[units];
+            for (int u = 0; u < units; u++) {
+                float[] first = w.subBlockScale(packed, j, u * 32);
+                if (format == Format.Q6K) { d0[u] = first[0]; d1[u] = w.subBlockScale(packed, j, u * 32 + 16)[0]; }
+                else { d0[u] = first[0]; d1[u] = first[1]; }
+            }
+            float[] acc = new float[lanes];
+            for (int i = 0; i < m; i++) {
+                Arrays.fill(acc, 0f);
+                float[] ai = a[i];
+                for (int u = 0; u < units; u++) {
+                    int base = u * 32;
+                    float term;
+                    if (format == Format.Q6K) {
+                        float s = sum(ai, codes, base, 16, pairwise), s2 = sum(ai, codes, base + 16, 16, pairwise);
+                        float t0 = d0[u] * s, t1 = d1[u] * s2;
+                        acc[u % lanes] = (acc[u % lanes] + t0) + t1;
+                        continue;
+                    }
+                    float s = sum(ai, codes, base, 32, pairwise), sumA = sumA(ai, base, pairwise);
+                    float ds = d0[u] * s, ms = d1[u] * sumA;
+                    term = ds - ms;
+                    acc[u % lanes] = acc[u % lanes] + term;
+                }
+                for (int width = lanes / 2; width > 0; width /= 2)
+                    for (int t = 0; t < width; t++) acc[t] = acc[t] + acc[t + width];
+                out[i][j] = acc[0];
+            }
+        });
+        return out;
+    }
+
+    /** Σ a q over [base, base + len): one fma chain, or partials of 8 combined pairwise in a fixed tree. */
+    static float sum(float[] a, float[] q, int base, int len, boolean pairwise) {
+        if (!pairwise) {
+            float s = 0f;
+            for (int t = base; t < base + len; t++) s = Math.fma(a[t], q[t], s);
+            return s;
+        }
+        float[] part = new float[len / 8];
+        for (int p = 0; p < part.length; p++) {
+            float s = 0f;
+            for (int t = base + 8 * p; t < base + 8 * p + 8; t++) s = Math.fma(a[t], q[t], s);
+            part[p] = s;
+        }
+        return part.length == 2 ? part[0] + part[1] : (part[0] + part[1]) + (part[2] + part[3]);
+    }
+
+    /** Σ a over a 32-element unit: in order, or (as {@link #sum}) partials of 8 combined pairwise. */
+    static float sumA(float[] a, int base, boolean pairwise) {
+        if (!pairwise) {
+            float s = 0f;
+            for (int t = base; t < base + 32; t++) s = s + a[t];
+            return s;
+        }
+        float[] part = new float[4];
+        for (int p = 0; p < 4; p++) {
+            float s = 0f;
+            for (int t = base + 8 * p; t < base + 8 * p + 8; t++) s = s + a[t];
+            part[p] = s;
+        }
+        return (part[0] + part[1]) + (part[2] + part[3]);
     }
 
     /** Σ a (D code − M) and Σ |a (D code − M)| in FP64, per row of activations and output column. */
