@@ -663,12 +663,13 @@ in the sequence, and with the causal mask key blocks that no query of a group se
     eliminate dot products and accumulators for unused rows. The order within each active row is preserved.
   - **Paged decode on the 40-core M4 Max.** On native Metal, a completely visible 256-key partition can skip its
     per-key bounds checks. The tail retains the ordinary checks. Both preserve page-list addressing and the existing
-    FP32 reduction order. This applies to 4,097–4,224, 24,575–24,702 and 32,769–33,280 visible keys with a single causal query, 32 query heads,
+    FP32 reduction order. Since 0.1.1 it applies at every key count whose ranges are 256 keys (4,097 to 262,144 visible
+    keys; earlier releases limited it to the benchmarked 4,097–4,224, 24,575–24,702 and 32,769–33,280), with a single causal query, 32 query heads,
     eight KV heads, head dimension 128, inverse-square-root scaling, 64-token pages and FP16 output. Reproducible
     mode at primitive creation and explicit key-length masks select the ordinary path. On two occupied 32K
     Llama 3.1 8B prompts, the final package saved 0.83 and 1.02 ms/token and matched all stock logits bit for bit.
     Starting from 24,574 occupied tokens, the 24K-only package saved 1.24 ms/token in four paired 128-call
-    confirmations. After a 32,768-token prefix, ordinary decode resumes on call 513 (33,281 visible keys).
+    confirmations. Under the 0.1.0 ranges, ordinary decode resumed after a 32,768-token prefix on call 513 (33,281 visible keys).
     [Step 19 hardware results](https://github.com/ljramones/DynamicGPU/blob/main/docs/history/benchmarks-1.15-step19.md), [Step 20 range qualification](https://github.com/ljramones/DynamicGPU/blob/main/docs/history/benchmarks-1.15-step20.md),
     and [Step 21 application measurements](https://github.com/ljramones/DynamicGPU/blob/main/docs/history/benchmarks-1.15-step21.md)
   - **Short decode, Metal** (head dimension 128, up to 512 keys and 8 rows per KV head). One 512-thread group per
