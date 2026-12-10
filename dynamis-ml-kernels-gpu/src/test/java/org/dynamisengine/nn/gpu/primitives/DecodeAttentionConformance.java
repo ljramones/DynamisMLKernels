@@ -33,6 +33,9 @@ abstract class DecodeAttentionConformance {
     static final Duration WAIT = Duration.ofSeconds(120);
     static final int PAGE = 64;
 
+    /** Keys per cache page (the engine's 64); the speed probe can change it. */
+    int page() { return PAGE; }
+
     @BeforeEach void open() { device = provider().adapters().getFirst().open(); }
     @AfterEach void close() { device.close(); }
 
@@ -61,7 +64,7 @@ abstract class DecodeAttentionConformance {
                     vb.putShort(v[h][j][i]);
                 }
             }
-        var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, kvHeads, d, PAGE, Math.ceilDiv(keys, PAGE) + 2));
+        var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, kvHeads, d, page(), Math.ceilDiv(keys, page()) + 2));
         var sequence = cache.newSequence();
         try (var gk = buffer(kb.capacity()); var gv = buffer(vb.capacity()); var e = device.encoder()) {
             e.upload(gk, kb.array()).upload(gv, vb.array());
@@ -220,7 +223,7 @@ abstract class DecodeAttentionConformance {
 
     /** Writes NaN keys and values at positions keys .. the end of the last page, then truncates back to keys tokens. */
     void poisonTail(Filled f, int keys) {
-        int kvHeads = f.k().length, d = f.k()[0][0].length, tail = Math.ceilDiv(keys, PAGE) * PAGE - keys;
+        int kvHeads = f.k().length, d = f.k()[0][0].length, tail = Math.ceilDiv(keys, page()) * page() - keys;
         var nan = ByteBuffer.allocate(2 * kvHeads * tail * d).order(ByteOrder.LITTLE_ENDIAN);
         while (nan.hasRemaining()) nan.putShort((short) 0x7E00);
         try (var gk = buffer(nan.capacity()); var gv = buffer(nan.capacity()); var e = device.encoder()) {

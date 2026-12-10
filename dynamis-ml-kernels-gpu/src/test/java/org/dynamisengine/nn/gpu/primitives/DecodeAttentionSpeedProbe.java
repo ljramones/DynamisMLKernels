@@ -26,6 +26,9 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
 
     static final int REPEATS = 9, CALLS = 32;
 
+    /** {@code -Dphase2a.attentionPage}: keys per cache page (default the engine's 64). */
+    @Override int page() { return Integer.getInteger("phase2a.attentionPage", PAGE); }
+
     /** The spec fork's safe-math timings (us per layer, test-backend-ops), the Metal implementation's targets. */
     static final java.util.Map<Integer, double[]> FORK = java.util.Map.of(4096, new double[] {36.1, 89.0, 205.0, 392.6},
             32768, new double[] {285.6, 533.6, 1050.0, 2064.0});
@@ -73,15 +76,14 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
     }
 
     /**
-     * The Metal implementation alone, steady state (test-backend-ops' method), for the cells in
-     * {@code -Dphase2a.attentionCells=keys:rows,...} (default: 4096:1,4096:4,32768:1,32768:16). For bisecting adaptations.
+     * The Metal implementation alone, steady state (back to back, after a short warm-up; {@link #steady}), for the cells in
+     * {@code -Dphase2a.attentionCells=keys:rows,...} (default: 4096:1,4096:4,32768:1,32768:16).
      */
     @Test void metalSteady() {
         var r = new SplittableRandom(2410);
         var report = new StringBuilder("METAL-STEADY");
         String cells = System.getProperty("phase2a.attentionCells", "4096:1,4096:4,32768:1,32768:16");
         float scale = (float) (1 / Math.sqrt(128));
-        boolean warmed = false;
         for (String cell : cells.split(",")) {
             int keys = Integer.parseInt(cell.split(":")[0]), rows = Integer.parseInt(cell.split(":")[1]);
             try (var f = fill(8, 128, keys, r.split()); var scratch = buffer(DecodeAttention.partialsBytes(32, 16, 128))) {
@@ -91,13 +93,14 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
                 try (var gq = buffer(qb.capacity()); var go = buffer(qb.capacity())) {
                     try (var e = device.encoder()) { e.upload(gq, qb.array()); try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); } }
                     double t = with(DecodeAttention.Kernels.METAL, a -> {
-                        double estimate = wall(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch));
-                        return steady(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch), estimate);
+                        Consumer<GpuCommandEncoder> call = e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch);
+                        double estimate = probe(call);
+                        try (var e = device.encoder()) {   // warm-up: one submission of 64 calls
+                            for (int c = 0; c < 64; c++) call.accept(e);
+                            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                        }
+                        return steady(call, estimate);
                     });
-                    if (!warmed) {   // the first cell again, after the GPU clocks settle
-                        warmed = true;
-                        t = with(DecodeAttention.Kernels.METAL, a -> steady(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch), 40));
-                    }
                     report.append(String.format(Locale.ROOT, " %d:%d=%.1f", keys, rows, t));
                 }
             }
@@ -113,6 +116,35 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
             return body.applyAsDouble(a);
         } finally {
             DecodeAttention.kernelsOverride = k0;
+        }
+    }
+
+    /**
+     * Mean time per call the way test-backend-ops perf times an op: submissions of about 25 ms of calls (its graph of
+     * 100 GFLOP's worth), one warm-up submission, then submissions one after another until at least 1 s, the mean.
+     */
+    double forkLike(Consumer<GpuCommandEncoder> call) {
+        long probe = (long) (probe(call) * 1e3);
+        int calls = (int) Math.max(4, Math.min(1024, 25_000_000L / Math.max(1, probe)));
+        long total = 0, runs = 0;
+        for (boolean warm = true; warm || total < 1_000_000_000L; warm = false) {
+            try (var e = device.encoder()) {
+                for (int c = 0; c < calls; c++) call.accept(e);
+                long t = System.nanoTime();
+                try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                if (!warm) { total += System.nanoTime() - t; runs += calls; }
+            }
+        }
+        return total / 1e3 / runs;
+    }
+
+    /** One submission of 4 calls: microseconds per call, to size a measurement. */
+    double probe(Consumer<GpuCommandEncoder> call) {
+        try (var e = device.encoder()) {
+            for (int c = 0; c < 4; c++) call.accept(e);
+            long t = System.nanoTime();
+            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+            return (System.nanoTime() - t) / 1e3 / 4;
         }
     }
 
