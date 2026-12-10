@@ -1,5 +1,22 @@
 package org.dynamisengine.nn.gpu.primitives;
 
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.dynamisengine.gpu.api.compute.Access;
+import org.dynamisengine.gpu.api.compute.BufferDescriptor;
+import org.dynamisengine.gpu.api.compute.BufferUsage;
+import org.dynamisengine.gpu.api.compute.Dimensions;
+import org.dynamisengine.gpu.api.compute.GpuBuffer;
+import org.dynamisengine.gpu.api.compute.GpuCapabilities;
+import org.dynamisengine.gpu.api.compute.GpuCommandEncoder;
+import org.dynamisengine.gpu.api.compute.GpuComputePipeline;
+import org.dynamisengine.gpu.api.compute.GpuDevice;
+import org.dynamisengine.gpu.api.compute.Placement;
+import org.dynamisengine.gpu.api.compute.kit.ParameterLayout;
 import org.dynamisengine.vectrix.core.ReproducibleMath;
 
 /**
@@ -30,14 +47,100 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
  * </ol>
  * Exponentials are the kit's software exp ({@code ReproducibleMath.exp}) in the FIXED build and fast exact mode; in
  * default mode a device may use its own exp, deterministic on the same device and OS build.
+ * <p>
+ * <b>The kernels</b> ({@link #encode}): one group per (KV head, partition) takes every query vector of its rows on
+ * that KV head's query heads and walks the partition's keys once (keys outer), then a merge per (row, query head).
+ * A pass's rows are dispatched by key-count range (at most two), in chunks of at most 16 query vectors per group.
  */
-public final class DecodeAttention {
+public final class DecodeAttention implements AutoCloseable {
     /** Keys per online-softmax batch; also the smallest partition. */
     public static final int BATCH = 32;
     /** No plan has more partitions. */
     public static final int MAX_PARTITIONS = 128;
 
-    private DecodeAttention() { }
+    /** Query vectors a kernel group holds (rows times query heads per KV head). */
+    static final int VMAX = 16;
+    private static final List<Access> ATTEND = List.of(Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ);
+    private static final List<Access> MERGE = List.of(Access.READ, Access.WRITE);
+
+    private final GpuDevice device;
+    private final boolean softwareExp;
+    private final Map<String, GpuComputePipeline> pipelines = new HashMap<>();
+    private boolean closed;
+
+    private DecodeAttention(GpuDevice device, boolean softwareExp) { this.device = device; this.softwareExp = softwareExp; }
+
+    /**
+     * Decode attention on {@code device}, FP16 output. {@code softwareExp}: the kit's software exp (the FIXED build and
+     * fast exact mode; bit-identical to {@link #reference}), else the device exp.
+     */
+    public static DecodeAttention create(GpuDevice device, boolean softwareExp) {
+        return new DecodeAttention(java.util.Objects.requireNonNull(device, "device"), softwareExp);
+    }
+
+    /**
+     * Records C2.4 for a pass of {@code queries} rows (1 to 16) of {@code sequence}, whose {@code tokens()} keys include
+     * the pass: row r attends keys 0 .. tokens - queries + r. Q and O are {@code [heads][queries][headDim]} FP16.
+     *
+     * @param window 0, or each row attends only its last {@code window} keys
+     */
+    public GpuCommandEncoder encode(GpuCommandEncoder encoder, GpuBuffer q, PagedKvCache cache, int layer, PagedKvCache.Sequence sequence,
+            GpuBuffer o, int heads, int queries, int window, float scale) {
+        if (closed) throw new IllegalStateException("closed");
+        var c = cache.config();
+        int kvHeads = c.kvHeads(), d = c.headDim(), keys = sequence.tokens();
+        if (d != 64 && d != 128 && d != 256) throw new IllegalArgumentException("head dimension must be 64, 128 or 256: " + d);
+        if (heads % kvHeads != 0 || heads / kvHeads > VMAX) throw new IllegalArgumentException("heads " + heads + " for " + kvHeads + " KV heads");
+        if (queries < 1 || queries > 16 || keys < queries) throw new IllegalArgumentException(queries + " rows over " + keys + " keys");
+        if (window < 0) throw new IllegalArgumentException("window " + window);
+        int hpk = heads / kvHeads, rowsPerGroup = VMAX / hpk;
+        int[] n = new int[queries];
+        int stride = 0;
+        for (int r = 0; r < queries; r++) { n[r] = keys - queries + 1 + r; stride = Math.max(stride, partitions(n[r])); }
+        long partialWords = (long) queries * heads * stride * (d + 2);
+        var block = ParameterLayout.of(GemmF16.KERNELS, "attn_decode2_" + d);
+        try (var table = cache.table(sequence);
+             var partials = device.allocate(new BufferDescriptor(4 * partialWords, EnumSet.of(BufferUsage.STORAGE), Placement.PRIVATE)
+                     .withLabel("attention-v2-partials"))) {
+            for (int first = 0; first < queries; ) {
+                // rows of one key-count range, at most rowsPerGroup per dispatch
+                int size = partitionSize(n[first]), last = first;
+                while (last + 1 < queries && last + 1 - first < rowsPerGroup && partitionSize(n[last + 1]) == size) last++;
+                int count = last - first + 1;
+                byte[] params = params(block, heads, kvHeads, queries, keys, d, scale, c.pageSize(), window, first, count, size, stride);
+                encoder.dispatch(attend(d, count * hpk <= 4 ? 4 : VMAX), Map.of(0, q, 1, cache.keys(layer), 2, cache.values(layer), 3, partials, 4, table),
+                        params, new Dimensions(partitions(n[last]), kvHeads, 1), "attention.decode.v2");
+                first = last + 1;
+            }
+            byte[] params = params(ParameterLayout.of(GemmF16.KERNELS, "attn_decode2_combine_" + d), heads, kvHeads, queries, keys, d, scale,
+                    c.pageSize(), window, 0, queries, 0, stride);
+            encoder.dispatch(merge(d), Map.of(0, partials, 1, o), params, new Dimensions(queries, heads, 1), "attention.combine.v2");
+        }
+        return encoder;
+    }
+
+    private static byte[] params(ParameterLayout layout, int heads, int kvHeads, int queries, int keys, int d, float scale, int pageSize,
+            int window, int rowFirst, int rowCount, int partSize, int partStride) {
+        return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys).u32("headDim", d)
+                .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).u32("rowCount", rowCount)
+                .u32("partSize", partSize).u32("partStride", partStride).bytes();
+    }
+
+    private GpuComputePipeline attend(int d, int tier) {
+        return pipelines.computeIfAbsent("attend/" + d + "/" + tier, key -> device.pipeline(GemmF16.KERNELS.pipeline("attn_decode2_" + d,
+                ATTEND, Set.of(GpuCapabilities.FP32), Set.of(), Map.of("VTIER", tier, "REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
+    }
+
+    private GpuComputePipeline merge(int d) {
+        return pipelines.computeIfAbsent("merge/" + d, key -> device.pipeline(GemmF16.KERNELS.pipeline("attn_decode2_combine_" + d,
+                MERGE, Set.of(GpuCapabilities.FP32), Set.of(), Map.of("REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
+    }
+
+    @Override public void close() {
+        closed = true;
+        for (var pipeline : pipelines.values()) pipeline.close();
+        pipelines.clear();
+    }
 
     /** The partition size for a row with {@code keys} keys: {@code max(32, 2^(k-4))} for keys in [2^k, 2^(k+1)). */
     public static int partitionSize(int keys) {
