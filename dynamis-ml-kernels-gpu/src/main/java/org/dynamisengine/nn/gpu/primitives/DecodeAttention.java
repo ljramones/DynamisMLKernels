@@ -57,6 +57,18 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
 public final class DecodeAttention implements AutoCloseable {
     /** Keys per online-softmax batch; also the smallest partition. */
     public static final int BATCH = 32;
+    /** Derived C2.4 (Larry, 2026-12-09): keys per chunk, and the groups of streams. */
+    public static final int CHUNK = 32, GROUPS = 32;
+
+    /** NSG(n), llama.cpp's rule on the row's own n: 1, doubled while 2 * 32 * NSG * 32 < n, at most 4. */
+    public static int subStreams(int keys) {
+        int nsg = 1;
+        while (2 * GROUPS * nsg * CHUNK < keys && nsg < 4) nsg *= 2;
+        return nsg;
+    }
+
+    /** The row's streams: 32 * NSG(n); chunk c goes to stream c mod streams, group t / NSG, sub-stream t mod NSG. */
+    public static int streams(int keys) { return GROUPS * subStreams(keys); }
     /** No plan has more partitions. */
     public static final int MAX_PARTITIONS = 128;
 
@@ -240,16 +252,76 @@ public final class DecodeAttention implements AutoCloseable {
         if (windowStart < 0 || windowStart >= keys) throw new IllegalArgumentException("window start " + windowStart + " for " + keys + " keys");
         float[] qf = new float[d];
         for (int i = 0; i < d; i++) qf[i] = Float.float16ToFloat(q[i]);
-        int size = partitionSize(keys), count = partitions(keys);
-        Partial[] parts = new Partial[count];
-        for (int j = 0; j < count; j++) parts[j] = partition(qf, kv, j * size, Math.min((j + 1) * size, keys), windowStart, scale);
-        return merge(parts, d);
+        int nsg = subStreams(keys), total = GROUPS * nsg;
+        Partial[] stream = new Partial[total];
+        for (int t = 0; t < total; t++) stream[t] = Partial.empty(d);
+        // each stream takes its chunks c = t, t + total, .. in key order
+        for (int c = 0; c * CHUNK < keys; c++) update(stream[c % total], qf, kv, c * CHUNK, Math.min((c + 1) * CHUNK, keys), windowStart, scale);
+        Partial[] groups = new Partial[GROUPS];
+        for (int g = 0; g < GROUPS; g++) groups[g] = level(java.util.Arrays.copyOfRange(stream, g * nsg, (g + 1) * nsg), d);
+        var top = level(groups, d);
+        float[] o = new float[d];
+        if (top.m == Float.NEGATIVE_INFINITY) return o;   // nothing attended
+        for (int i = 0; i < d; i++) o[i] = top.acc[i] / top.l;
+        return o;
+    }
+
+    /**
+     * One level of D4 over the full index: M = the max over the non-empty items; each non-empty item's terms
+     * fl(l w), fl(acc w) with w = exp(m - M); summed in the pairwise tree in rounds, where an empty item is an identity
+     * (merging with it returns the other unchanged, no addition). The result has m = M (empty when every item is).
+     */
+    static Partial level(Partial[] items, int d) {
+        float top = Float.NEGATIVE_INFINITY;
+        for (var item : items) top = Math.max(top, item.m);
+        var out = Partial.empty(d);
+        if (top == Float.NEGATIVE_INFINITY) return out;
+        float[][] terms = new float[items.length][];   // null: empty (an identity)
+        for (int i = 0; i < items.length; i++) {
+            if (items[i].m == Float.NEGATIVE_INFINITY) continue;
+            float w = exp(items[i].m - top);
+            float[] term = new float[d + 1];
+            term[d] = items[i].l * w;
+            for (int x = 0; x < d; x++) term[x] = items[i].acc[x] * w;
+            terms[i] = term;
+        }
+        int count = terms.length;
+        while (count > 1) {
+            int next = 0;
+            for (int i = 0; i < count; i += 2) {
+                float[] a = terms[i], b = i + 1 < count ? terms[i + 1] : null;
+                if (a == null) terms[next++] = b;
+                else if (b == null) terms[next++] = a;
+                else {
+                    float[] sum = new float[d + 1];
+                    for (int x = 0; x <= d; x++) sum[x] = a[x] + b[x];
+                    terms[next++] = sum;
+                }
+            }
+            count = next;
+        }
+        out.m = top;
+        out.l = terms[0][d];
+        System.arraycopy(terms[0], 0, out.acc, 0, d);
+        return out;
+    }
+
+    /** One chunk's keys [from, to) into a stream's online-softmax state (D2: one batch, keys inside the window). */
+    static void update(Partial part, float[] q, KeyValues kv, int from, int to, int windowStart, float scale) {
+        var next = partition(q, kv, from, to, windowStart, scale, part);
+        part.m = next.m;
+        part.l = next.l;
+        System.arraycopy(next.acc, 0, part.acc, 0, part.acc.length);
     }
 
     /** One partition's partial over keys [start, end), attending those at or after {@code windowStart}. */
     static Partial partition(float[] q, KeyValues kv, int start, int end, int windowStart, float scale) {
+        return partition(q, kv, start, end, windowStart, scale, Partial.empty(q.length));
+    }
+
+    /** Continues {@code part}'s state over keys [start, end) in 32-key batches (returns it). */
+    static Partial partition(float[] q, KeyValues kv, int start, int end, int windowStart, float scale, Partial part) {
         int d = q.length;
-        var part = Partial.empty(d);
         float[] s = new float[BATCH];
         for (int b = start; b < end; b += BATCH) {
             int from = Math.max(b, windowStart), to = Math.min(b + BATCH, end);
