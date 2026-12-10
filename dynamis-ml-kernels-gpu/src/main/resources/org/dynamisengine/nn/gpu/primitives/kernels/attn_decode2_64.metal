@@ -20,7 +20,6 @@ struct Decode2Params_0
     uint rowCount_0;
     uint partSize_0;
     uint partStride_0;
-    uint partShift_0;
 };
 
 uint decode2Keys_0(const Decode2Params_0 constant* p_0, uint row_0)
@@ -88,9 +87,54 @@ float attnHi_0(uint w_1)
     return (as_type<half>((ushort)((w_1 >> 16U))));
 }
 
-float combineLanes_0(float a0_0, float a1_0, float a2_0, float a3_0, float a4_0, float a5_0, float a6_0, float a7_0)
+float decode2Tree32_0(const array<float, int(32)> thread* lane_0)
 {
-    return a0_0 + a4_0 + (a2_0 + a6_0) + (a1_0 + a5_0 + (a3_0 + a7_0));
+    thread array<float, int(32)> _S7 = *lane_0;
+    float _S8 = _S7[0U] + _S7[16U];
+    float _S9 = _S7[1U] + _S7[17U];
+    float _S10 = _S7[2U] + _S7[18U];
+    float _S11 = _S7[3U] + _S7[19U];
+    float _S12 = _S7[4U] + _S7[20U];
+    float _S13 = _S7[5U] + _S7[21U];
+    float _S14 = _S7[6U] + _S7[22U];
+    float _S15 = _S7[7U] + _S7[23U];
+    float _S16 = _S7[8U] + _S7[24U];
+    _S7[8U] = _S16;
+    float _S17 = _S7[9U] + _S7[25U];
+    _S7[9U] = _S17;
+    float _S18 = _S7[10U] + _S7[26U];
+    _S7[10U] = _S18;
+    float _S19 = _S7[11U] + _S7[27U];
+    _S7[11U] = _S19;
+    float _S20 = _S7[12U] + _S7[28U];
+    _S7[12U] = _S20;
+    float _S21 = _S7[13U] + _S7[29U];
+    _S7[13U] = _S21;
+    float _S22 = _S7[14U] + _S7[30U];
+    _S7[14U] = _S22;
+    float _S23 = _S7[15U] + _S7[31U];
+    _S7[15U] = _S23;
+    float _S24 = _S8 + _S16;
+    float _S25 = _S9 + _S17;
+    float _S26 = _S10 + _S18;
+    float _S27 = _S11 + _S19;
+    float _S28 = _S12 + _S20;
+    _S7[4U] = _S28;
+    float _S29 = _S13 + _S21;
+    _S7[5U] = _S29;
+    float _S30 = _S14 + _S22;
+    _S7[6U] = _S30;
+    float _S31 = _S15 + _S23;
+    _S7[7U] = _S31;
+    float _S32 = _S24 + _S28;
+    float _S33 = _S25 + _S29;
+    float _S34 = _S26 + _S30;
+    _S7[2U] = _S34;
+    float _S35 = _S27 + _S31;
+    _S7[3U] = _S35;
+    _S7[0U] = _S32 + _S34;
+    _S7[1U] = _S33 + _S35;
+    return _S7[int(0)] + _S7[int(1)];
 }
 
 constant uint fc_REPRODUCIBLE_MATH_0 [[function_constant(2)]];
@@ -101,37 +145,37 @@ float jmax_0(float a_0, float b_0)
     {
         return a_0;
     }
-    bool _S7;
+    bool _S36;
     if(a_0 == 0.0)
     {
-        _S7 = b_0 == 0.0;
+        _S36 = b_0 == 0.0;
     }
     else
     {
-        _S7 = false;
+        _S36 = false;
     }
-    if(_S7)
+    if(_S36)
     {
-        _S7 = (as_type<uint>((a_0))) == 2147483648U;
+        _S36 = (as_type<uint>((a_0))) == 2147483648U;
     }
     else
     {
-        _S7 = false;
+        _S36 = false;
     }
-    if(_S7)
+    if(_S36)
     {
         return b_0;
     }
-    float _S8;
+    float _S37;
     if(a_0 >= b_0)
     {
-        _S8 = a_0;
+        _S37 = a_0;
     }
     else
     {
-        _S8 = b_0;
+        _S37 = b_0;
     }
-    return _S8;
+    return _S37;
 }
 
 float jmin_0(float a_1, float b_1)
@@ -140,37 +184,37 @@ float jmin_0(float a_1, float b_1)
     {
         return a_1;
     }
-    bool _S9;
+    bool _S38;
     if(a_1 == 0.0)
     {
-        _S9 = b_1 == 0.0;
+        _S38 = b_1 == 0.0;
     }
     else
     {
-        _S9 = false;
+        _S38 = false;
     }
-    if(_S9)
+    if(_S38)
     {
-        _S9 = (as_type<uint>((b_1))) == 2147483648U;
+        _S38 = (as_type<uint>((b_1))) == 2147483648U;
     }
     else
     {
-        _S9 = false;
+        _S38 = false;
     }
-    if(_S9)
+    if(_S38)
     {
         return b_1;
     }
-    float _S10;
+    float _S39;
     if(a_1 <= b_1)
     {
-        _S10 = a_1;
+        _S39 = a_1;
     }
     else
     {
-        _S10 = b_1;
+        _S39 = b_1;
     }
-    return _S10;
+    return _S39;
 }
 
 float reproducibleExp_0(float x_0)
@@ -185,16 +229,16 @@ float reproducibleExp_0(float x_0)
 
 float attentionExp_0(float x_1)
 {
-    float _S11;
+    float _S40;
     if(REPRODUCIBLE_MATH_0 != 0U)
     {
-        _S11 = reproducibleExp_0(x_1);
+        _S40 = reproducibleExp_0(x_1);
     }
     else
     {
-        _S11 = exp(x_1);
+        _S40 = exp(x_1);
     }
-    return _S11;
+    return _S40;
 }
 
 uint decode2AccBase_0(const Decode2Params_0 constant* p_3)
@@ -209,8 +253,8 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
 
 [[kernel]] void attn_decode2_64(uint3 group_0 [[threadgroup_position_in_grid]], uint3 local_0 [[thread_position_in_threadgroup]], Decode2Params_0 constant* p_5 [[buffer(5)]], uint device* q_1 [[buffer(0)]], uint device* table_1 [[buffer(4)]], uint device* k_2 [[buffer(1)]], uint device* v_1 [[buffer(2)]], float device* partials_1 [[buffer(3)]])
 {
-    uint _S12;
-    uint _S13;
+    uint _S41;
+    uint _S42;
     thread KernelContext_0 kernelContext_1;
     (&kernelContext_1)->p_1 = p_5;
     (&kernelContext_1)->q_0 = q_1;
@@ -238,20 +282,20 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
     uint part_1 = group_0.x;
     uint kvHead_1 = group_0.y;
     uint hpk_0 = p_5->heads_0 / p_5->kvHeads_0;
-    uint _S14 = min((&kernelContext_1)->p_1->rowCount_0 * hpk_0, VTIER_0);
+    uint _S43 = min((&kernelContext_1)->p_1->rowCount_0 * hpk_0, VTIER_0);
     uint start_0 = part_1 * (&kernelContext_1)->p_1->partSize_0;
-    uint _S15 = decode2Keys_0((&kernelContext_1)->p_1, (&kernelContext_1)->p_1->rowFirst_0 + (&kernelContext_1)->p_1->rowCount_0 - 1U);
-    if(start_0 >= _S15)
+    uint _S44 = decode2Keys_0((&kernelContext_1)->p_1, (&kernelContext_1)->p_1->rowFirst_0 + (&kernelContext_1)->p_1->rowCount_0 - 1U);
+    if(start_0 >= _S44)
     {
         return;
     }
-    uint _S16 = min(start_0 + (&kernelContext_1)->p_1->partSize_0, _S15);
+    uint _S45 = min(start_0 + (&kernelContext_1)->p_1->partSize_0, _S44);
     uint w_2 = t_0;
     for(;;)
     {
-        uint _S17 = _S14 * 32U;
-        _S12 = _S17;
-        if(w_2 < _S17)
+        uint _S46 = _S43 * 32U;
+        _S41 = _S46;
+        if(w_2 < _S46)
         {
         }
         else
@@ -260,12 +304,12 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         }
         uint vi_0 = w_2 / 32U;
         uint pr_1 = w_2 % 32U;
-        uint _S18 = kvHead_1 * hpk_0;
-        uint _S19 = vi_0 % hpk_0;
-        uint head_1 = _S18 + _S19;
-        uint _S20 = (&kernelContext_1)->p_1->rowFirst_0;
-        uint _S21 = vi_0 / hpk_0;
-        (*(&kernelContext_1)->qs_0)[w_2] = *((&kernelContext_1)->q_0+((head_1 * (&kernelContext_1)->p_1->queries_0 + (_S20 + _S21)) * 32U + pr_1));
+        uint _S47 = kvHead_1 * hpk_0;
+        uint _S48 = vi_0 % hpk_0;
+        uint head_1 = _S47 + _S48;
+        uint _S49 = (&kernelContext_1)->p_1->rowFirst_0;
+        uint _S50 = vi_0 / hpk_0;
+        (*(&kernelContext_1)->qs_0)[w_2] = *((&kernelContext_1)->q_0+((head_1 * (&kernelContext_1)->p_1->queries_0 + (_S49 + _S50)) * 32U + pr_1));
         w_2 = w_2 + 128U;
     }
     if(t_0 < 16U)
@@ -286,68 +330,68 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
     uint b_2 = start_0;
     for(;;)
     {
-        if(b_2 < _S16)
+        if(b_2 < _S45)
         {
         }
         else
         {
             break;
         }
-        uint _S22 = min(32U, _S16 - b_2);
+        uint _S51 = min(32U, _S45 - b_2);
         w_2 = t_0;
         for(;;)
         {
-            uint _S23 = _S22 * 32U;
-            _S13 = _S23;
-            if(w_2 < _S23)
+            uint _S52 = _S51 * 32U;
+            _S42 = _S52;
+            if(w_2 < _S52)
             {
             }
             else
             {
                 break;
             }
-            uint _S24 = kvWord_0(kvHead_1, b_2 + w_2 / 32U, w_2 % 32U, &kernelContext_1);
-            (*(&kernelContext_1)->kvs_0)[w_2] = *((&kernelContext_1)->k_0+_S24);
+            uint _S53 = kvWord_0(kvHead_1, b_2 + w_2 / 32U, w_2 % 32U, &kernelContext_1);
+            (*(&kernelContext_1)->kvs_0)[w_2] = *((&kernelContext_1)->k_0+_S53);
             w_2 = w_2 + 128U;
         }
-        bool _S25 = t_0 < _S14;
+        bool _S54 = t_0 < _S43;
         uint e_0;
-        uint pr_2;
-        if(_S25)
+        uint e_1;
+        if(_S54)
         {
-            uint _S26 = (&kernelContext_1)->p_1->rowFirst_0;
-            uint _S27 = t_0 / hpk_0;
-            uint _S28 = decode2Keys_0((&kernelContext_1)->p_1, _S26 + _S27);
-            uint _S29 = decode2WindowStart_0((&kernelContext_1)->p_1, _S28);
-            uint _S30 = max(b_2, _S29);
-            uint _S31 = min(b_2 + 32U, min(_S16, _S28));
-            bool _S32 = _S30 < _S31;
-            if(_S32)
+            uint _S55 = (&kernelContext_1)->p_1->rowFirst_0;
+            uint _S56 = t_0 / hpk_0;
+            uint _S57 = decode2Keys_0((&kernelContext_1)->p_1, _S55 + _S56);
+            uint _S58 = decode2WindowStart_0((&kernelContext_1)->p_1, _S57);
+            uint _S59 = max(b_2, _S58);
+            uint _S60 = min(b_2 + 32U, min(_S45, _S57));
+            bool _S61 = _S59 < _S60;
+            if(_S61)
             {
-                e_0 = _S30 - b_2;
+                e_0 = _S59 - b_2;
             }
             else
             {
                 e_0 = 0U;
             }
             (*(&kernelContext_1)->vlo_0)[t_0] = e_0;
-            if(_S32)
+            if(_S61)
             {
-                pr_2 = _S31 - b_2;
+                e_1 = _S60 - b_2;
             }
             else
             {
-                pr_2 = 0U;
+                e_1 = 0U;
             }
-            (*(&kernelContext_1)->vhi_0)[t_0] = pr_2;
+            (*(&kernelContext_1)->vhi_0)[t_0] = e_1;
         }
         float s_0;
-        bool _S33;
+        bool _S62;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         e_0 = t_0;
         for(;;)
         {
-            if(e_0 < _S12)
+            if(e_0 < _S41)
             {
             }
             else
@@ -358,54 +402,53 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
             uint jj_0 = e_0 % 32U;
             if(jj_0 >= (*(&kernelContext_1)->vlo_0)[vi_1])
             {
-                _S33 = jj_0 < (*(&kernelContext_1)->vhi_0)[vi_1];
+                _S62 = jj_0 < (*(&kernelContext_1)->vhi_0)[vi_1];
             }
             else
             {
-                _S33 = false;
+                _S62 = false;
             }
-            if(_S33)
+            if(_S62)
             {
-                thread array<float, int(8)> lane_0;
-                lane_0[0U] = 0.0;
-                lane_0[1U] = 0.0;
-                lane_0[2U] = 0.0;
-                lane_0[3U] = 0.0;
-                lane_0[4U] = 0.0;
-                lane_0[5U] = 0.0;
-                lane_0[6U] = 0.0;
-                lane_0[7U] = 0.0;
-                pr_2 = 0U;
-                for(;;)
-                {
-                    if(pr_2 < 32U)
-                    {
-                    }
-                    else
-                    {
-                        break;
-                    }
-                    uint _S34 = vi_1 * 32U + pr_2;
-                    uint qw_0 = (*(&kernelContext_1)->qs_0)[_S34];
-                    uint _S35 = jj_0 * 32U + pr_2;
-                    uint kw_0 = (*(&kernelContext_1)->kvs_0)[_S35];
-                    lane_0[0U] = fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S34]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S35]), lane_0[0U]);
-                    lane_0[1U] = fma(attnHi_0(qw_0), attnHi_0(kw_0), lane_0[1U]);
-                    uint qw_1 = (*(&kernelContext_1)->qs_0)[_S34 + 1U];
-                    uint kw_1 = (*(&kernelContext_1)->kvs_0)[_S35 + 1U];
-                    lane_0[2U] = fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S34 + 1U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S35 + 1U]), lane_0[2U]);
-                    lane_0[3U] = fma(attnHi_0(qw_1), attnHi_0(kw_1), lane_0[3U]);
-                    uint qw_2 = (*(&kernelContext_1)->qs_0)[_S34 + 2U];
-                    uint kw_2 = (*(&kernelContext_1)->kvs_0)[_S35 + 2U];
-                    lane_0[4U] = fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S34 + 2U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S35 + 2U]), lane_0[4U]);
-                    lane_0[5U] = fma(attnHi_0(qw_2), attnHi_0(kw_2), lane_0[5U]);
-                    uint qw_3 = (*(&kernelContext_1)->qs_0)[_S34 + 3U];
-                    uint kw_3 = (*(&kernelContext_1)->kvs_0)[_S35 + 3U];
-                    lane_0[6U] = fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S34 + 3U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S35 + 3U]), lane_0[6U]);
-                    lane_0[7U] = fma(attnHi_0(qw_3), attnHi_0(kw_3), lane_0[7U]);
-                    pr_2 = pr_2 + 4U;
-                }
-                s_0 = (&kernelContext_1)->p_1->scale_0 * combineLanes_0(lane_0[int(0)], lane_0[int(1)], lane_0[int(2)], lane_0[int(3)], lane_0[int(4)], lane_0[int(5)], lane_0[int(6)], lane_0[int(7)]);
+                uint _S63 = vi_1 * 32U;
+                uint _S64 = jj_0 * 32U;
+                thread array<float, int(32)> lane_1;
+                lane_1[0U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64]), 0.0));
+                lane_1[1U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 1U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 1U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 1U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 1U]), 0.0));
+                lane_1[2U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 2U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 2U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 2U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 2U]), 0.0));
+                lane_1[3U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 3U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 3U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 3U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 3U]), 0.0));
+                lane_1[4U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 4U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 4U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 4U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 4U]), 0.0));
+                lane_1[5U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 5U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 5U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 5U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 5U]), 0.0));
+                lane_1[6U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 6U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 6U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 6U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 6U]), 0.0));
+                lane_1[7U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 7U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 7U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 7U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 7U]), 0.0));
+                lane_1[8U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 8U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 8U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 8U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 8U]), 0.0));
+                lane_1[9U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 9U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 9U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 9U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 9U]), 0.0));
+                lane_1[10U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 10U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 10U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 10U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 10U]), 0.0));
+                lane_1[11U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 11U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 11U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 11U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 11U]), 0.0));
+                lane_1[12U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 12U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 12U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 12U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 12U]), 0.0));
+                lane_1[13U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 13U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 13U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 13U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 13U]), 0.0));
+                lane_1[14U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 14U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 14U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 14U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 14U]), 0.0));
+                lane_1[15U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 15U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 15U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 15U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 15U]), 0.0));
+                lane_1[16U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 16U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 16U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 16U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 16U]), 0.0));
+                lane_1[17U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 17U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 17U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 17U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 17U]), 0.0));
+                lane_1[18U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 18U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 18U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 18U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 18U]), 0.0));
+                lane_1[19U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 19U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 19U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 19U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 19U]), 0.0));
+                lane_1[20U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 20U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 20U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 20U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 20U]), 0.0));
+                lane_1[21U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 21U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 21U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 21U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 21U]), 0.0));
+                lane_1[22U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 22U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 22U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 22U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 22U]), 0.0));
+                lane_1[23U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 23U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 23U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 23U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 23U]), 0.0));
+                lane_1[24U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 24U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 24U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 24U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 24U]), 0.0));
+                lane_1[25U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 25U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 25U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 25U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 25U]), 0.0));
+                lane_1[26U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 26U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 26U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 26U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 26U]), 0.0));
+                lane_1[27U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 27U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 27U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 27U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 27U]), 0.0));
+                lane_1[28U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 28U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 28U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 28U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 28U]), 0.0));
+                lane_1[29U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 29U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 29U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 29U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 29U]), 0.0));
+                lane_1[30U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 30U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 30U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 30U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 30U]), 0.0));
+                lane_1[31U] = fma(attnHi_0((*(&kernelContext_1)->qs_0)[_S63 + 31U]), attnHi_0((*(&kernelContext_1)->kvs_0)[_S64 + 31U]), fma(attnLo_0((*(&kernelContext_1)->qs_0)[_S63 + 31U]), attnLo_0((*(&kernelContext_1)->kvs_0)[_S64 + 31U]), 0.0));
+                float _S65 = (&kernelContext_1)->p_1->scale_0;
+                thread array<float, int(32)> _S66 = lane_1;
+                float _S67 = decode2Tree32_0(&_S66);
+                s_0 = _S65 * _S67;
             }
             else
             {
@@ -415,103 +458,103 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
             e_0 = e_0 + 128U;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if(_S25)
+        if(_S54)
         {
-            _S33 = ((*(&kernelContext_1)->vlo_0)[t_0]) < (*(&kernelContext_1)->vhi_0)[t_0];
+            _S62 = ((*(&kernelContext_1)->vlo_0)[t_0]) < (*(&kernelContext_1)->vhi_0)[t_0];
         }
         else
         {
-            _S33 = false;
+            _S62 = false;
         }
-        float _S36;
-        if(_S33)
+        float _S68;
+        if(_S62)
         {
-            float _S37 = (as_type<float>((4286578688U)));
-            pr_2 = (*(&kernelContext_1)->vlo_0)[t_0];
-            s_0 = _S37;
+            float _S69 = (as_type<float>((4286578688U)));
+            e_1 = (*(&kernelContext_1)->vlo_0)[t_0];
+            s_0 = _S69;
             for(;;)
             {
-                if(pr_2 < (*(&kernelContext_1)->vhi_0)[t_0])
+                if(e_1 < (*(&kernelContext_1)->vhi_0)[t_0])
                 {
                 }
                 else
                 {
                     break;
                 }
-                float _S38 = max(s_0, (*(&kernelContext_1)->ss_0)[t_0 * 32U + pr_2]);
-                pr_2 = pr_2 + 1U;
-                s_0 = _S38;
+                float _S70 = max(s_0, (*(&kernelContext_1)->ss_0)[t_0 * 32U + e_1]);
+                e_1 = e_1 + 1U;
+                s_0 = _S70;
             }
             float m0_0 = (*(&kernelContext_1)->vm_0)[t_0];
-            float _S39 = max((*(&kernelContext_1)->vm_0)[t_0], s_0);
-            if(((*(&kernelContext_1)->vm_0)[t_0]) == _S37)
+            float _S71 = max((*(&kernelContext_1)->vm_0)[t_0], s_0);
+            if(((*(&kernelContext_1)->vm_0)[t_0]) == _S69)
             {
-                _S36 = 0.0;
+                _S68 = 0.0;
             }
             else
             {
-                _S36 = attentionExp_0(m0_0 - _S39);
+                _S68 = attentionExp_0(m0_0 - _S71);
             }
-            (*(&kernelContext_1)->va_0)[t_0] = _S36;
-            (*(&kernelContext_1)->vm_0)[t_0] = _S39;
+            (*(&kernelContext_1)->va_0)[t_0] = _S68;
+            (*(&kernelContext_1)->vm_0)[t_0] = _S71;
         }
-        bool _S40;
+        bool _S72;
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        pr_2 = t_0;
+        e_1 = t_0;
         for(;;)
         {
-            if(pr_2 < _S12)
+            if(e_1 < _S41)
             {
             }
             else
             {
                 break;
             }
-            uint vi_2 = pr_2 / 32U;
-            uint jj_1 = pr_2 % 32U;
+            uint vi_2 = e_1 / 32U;
+            uint jj_1 = e_1 % 32U;
             if(jj_1 >= (*(&kernelContext_1)->vlo_0)[vi_2])
             {
-                _S40 = jj_1 < (*(&kernelContext_1)->vhi_0)[vi_2];
+                _S72 = jj_1 < (*(&kernelContext_1)->vhi_0)[vi_2];
             }
             else
             {
-                _S40 = false;
+                _S72 = false;
             }
-            if(_S40)
+            if(_S72)
             {
-                (*(&kernelContext_1)->ss_0)[pr_2] = attentionExp_0((*(&kernelContext_1)->ss_0)[pr_2] - (*(&kernelContext_1)->vm_0)[vi_2]);
+                (*(&kernelContext_1)->ss_0)[e_1] = attentionExp_0((*(&kernelContext_1)->ss_0)[e_1] - (*(&kernelContext_1)->vm_0)[vi_2]);
             }
-            pr_2 = pr_2 + 128U;
+            e_1 = e_1 + 128U;
         }
         uint w_3 = t_0;
         for(;;)
         {
-            if(w_3 < _S13)
+            if(w_3 < _S42)
             {
             }
             else
             {
                 break;
             }
-            uint _S41 = kvWord_0(kvHead_1, b_2 + w_3 / 32U, w_3 % 32U, &kernelContext_1);
-            (*(&kernelContext_1)->kvs_0)[w_3] = *((&kernelContext_1)->v_0+_S41);
+            uint _S73 = kvWord_0(kvHead_1, b_2 + w_3 / 32U, w_3 % 32U, &kernelContext_1);
+            (*(&kernelContext_1)->kvs_0)[w_3] = *((&kernelContext_1)->v_0+_S73);
             w_3 = w_3 + 128U;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        if(_S25)
+        if(_S54)
         {
-            _S40 = ((*(&kernelContext_1)->vlo_0)[t_0]) < (*(&kernelContext_1)->vhi_0)[t_0];
+            _S72 = ((*(&kernelContext_1)->vlo_0)[t_0]) < (*(&kernelContext_1)->vhi_0)[t_0];
         }
         else
         {
-            _S40 = false;
+            _S72 = false;
         }
         uint jj_2;
-        if(_S40)
+        if(_S72)
         {
-            float _S42 = (*(&kernelContext_1)->vl_0)[t_0] * (*(&kernelContext_1)->va_0)[t_0];
+            float _S74 = (*(&kernelContext_1)->vl_0)[t_0] * (*(&kernelContext_1)->va_0)[t_0];
             jj_2 = (*(&kernelContext_1)->vlo_0)[t_0];
-            s_0 = _S42;
+            s_0 = _S74;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[t_0])
@@ -521,28 +564,28 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                float _S43 = s_0 + (*(&kernelContext_1)->ss_0)[t_0 * 32U + jj_2];
+                float _S75 = s_0 + (*(&kernelContext_1)->ss_0)[t_0 * 32U + jj_2];
                 jj_2 = jj_2 + 1U;
-                s_0 = _S43;
+                s_0 = _S75;
             }
             (*(&kernelContext_1)->vl_0)[t_0] = s_0;
         }
         uint vi_3 = t_0 / 64U;
-        uint _S44 = t_0 % 64U;
-        bool _S45;
-        if(vi_3 < _S14)
+        uint _S76 = t_0 % 64U;
+        bool _S77;
+        if(vi_3 < _S43)
         {
-            _S45 = ((*(&kernelContext_1)->vlo_0)[vi_3]) < (*(&kernelContext_1)->vhi_0)[vi_3];
+            _S77 = ((*(&kernelContext_1)->vlo_0)[vi_3]) < (*(&kernelContext_1)->vhi_0)[vi_3];
         }
         else
         {
-            _S45 = false;
+            _S77 = false;
         }
-        if(_S45)
+        if(_S77)
         {
-            float _S46 = acc_0[0U] * (*(&kernelContext_1)->va_0)[vi_3];
+            float _S78 = acc_0[0U] * (*(&kernelContext_1)->va_0)[vi_3];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_3];
-            s_0 = _S46;
+            s_0 = _S78;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_3])
@@ -552,39 +595,39 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_4 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S44 / 2U];
-                float _S47 = (*(&kernelContext_1)->ss_0)[vi_3 * 32U + jj_2];
-                if((_S44 & 1U) != 0U)
+                uint w_4 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S76 / 2U];
+                float _S79 = (*(&kernelContext_1)->ss_0)[vi_3 * 32U + jj_2];
+                if((_S76 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_4);
+                    _S68 = attnHi_0(w_4);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_4);
+                    _S68 = attnLo_0(w_4);
                 }
-                float _S48 = fma(_S47, _S36, s_0);
+                float _S80 = fma(_S79, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S48;
+                s_0 = _S80;
             }
             acc_0[0U] = s_0;
         }
-        uint e_1 = t_0 + 128U;
-        uint vi_4 = e_1 / 64U;
-        uint _S49 = e_1 % 64U;
-        bool _S50;
-        if(vi_4 < _S14)
+        uint e_2 = t_0 + 128U;
+        uint vi_4 = e_2 / 64U;
+        uint _S81 = e_2 % 64U;
+        bool _S82;
+        if(vi_4 < _S43)
         {
-            _S50 = ((*(&kernelContext_1)->vlo_0)[vi_4]) < (*(&kernelContext_1)->vhi_0)[vi_4];
+            _S82 = ((*(&kernelContext_1)->vlo_0)[vi_4]) < (*(&kernelContext_1)->vhi_0)[vi_4];
         }
         else
         {
-            _S50 = false;
+            _S82 = false;
         }
-        if(_S50)
+        if(_S82)
         {
-            float _S51 = acc_0[1U] * (*(&kernelContext_1)->va_0)[vi_4];
+            float _S83 = acc_0[1U] * (*(&kernelContext_1)->va_0)[vi_4];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_4];
-            s_0 = _S51;
+            s_0 = _S83;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_4])
@@ -594,39 +637,39 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_5 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S49 / 2U];
-                float _S52 = (*(&kernelContext_1)->ss_0)[vi_4 * 32U + jj_2];
-                if((_S49 & 1U) != 0U)
+                uint w_5 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S81 / 2U];
+                float _S84 = (*(&kernelContext_1)->ss_0)[vi_4 * 32U + jj_2];
+                if((_S81 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_5);
+                    _S68 = attnHi_0(w_5);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_5);
+                    _S68 = attnLo_0(w_5);
                 }
-                float _S53 = fma(_S52, _S36, s_0);
+                float _S85 = fma(_S84, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S53;
+                s_0 = _S85;
             }
             acc_0[1U] = s_0;
         }
-        uint e_2 = t_0 + 256U;
-        uint vi_5 = e_2 / 64U;
-        uint _S54 = e_2 % 64U;
-        bool _S55;
-        if(vi_5 < _S14)
+        uint e_3 = t_0 + 256U;
+        uint vi_5 = e_3 / 64U;
+        uint _S86 = e_3 % 64U;
+        bool _S87;
+        if(vi_5 < _S43)
         {
-            _S55 = ((*(&kernelContext_1)->vlo_0)[vi_5]) < (*(&kernelContext_1)->vhi_0)[vi_5];
+            _S87 = ((*(&kernelContext_1)->vlo_0)[vi_5]) < (*(&kernelContext_1)->vhi_0)[vi_5];
         }
         else
         {
-            _S55 = false;
+            _S87 = false;
         }
-        if(_S55)
+        if(_S87)
         {
-            float _S56 = acc_0[2U] * (*(&kernelContext_1)->va_0)[vi_5];
+            float _S88 = acc_0[2U] * (*(&kernelContext_1)->va_0)[vi_5];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_5];
-            s_0 = _S56;
+            s_0 = _S88;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_5])
@@ -636,39 +679,39 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_6 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S54 / 2U];
-                float _S57 = (*(&kernelContext_1)->ss_0)[vi_5 * 32U + jj_2];
-                if((_S54 & 1U) != 0U)
+                uint w_6 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S86 / 2U];
+                float _S89 = (*(&kernelContext_1)->ss_0)[vi_5 * 32U + jj_2];
+                if((_S86 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_6);
+                    _S68 = attnHi_0(w_6);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_6);
+                    _S68 = attnLo_0(w_6);
                 }
-                float _S58 = fma(_S57, _S36, s_0);
+                float _S90 = fma(_S89, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S58;
+                s_0 = _S90;
             }
             acc_0[2U] = s_0;
         }
-        uint e_3 = t_0 + 384U;
-        uint vi_6 = e_3 / 64U;
-        uint _S59 = e_3 % 64U;
-        bool _S60;
-        if(vi_6 < _S14)
+        uint e_4 = t_0 + 384U;
+        uint vi_6 = e_4 / 64U;
+        uint _S91 = e_4 % 64U;
+        bool _S92;
+        if(vi_6 < _S43)
         {
-            _S60 = ((*(&kernelContext_1)->vlo_0)[vi_6]) < (*(&kernelContext_1)->vhi_0)[vi_6];
+            _S92 = ((*(&kernelContext_1)->vlo_0)[vi_6]) < (*(&kernelContext_1)->vhi_0)[vi_6];
         }
         else
         {
-            _S60 = false;
+            _S92 = false;
         }
-        if(_S60)
+        if(_S92)
         {
-            float _S61 = acc_0[3U] * (*(&kernelContext_1)->va_0)[vi_6];
+            float _S93 = acc_0[3U] * (*(&kernelContext_1)->va_0)[vi_6];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_6];
-            s_0 = _S61;
+            s_0 = _S93;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_6])
@@ -678,39 +721,39 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_7 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S59 / 2U];
-                float _S62 = (*(&kernelContext_1)->ss_0)[vi_6 * 32U + jj_2];
-                if((_S59 & 1U) != 0U)
+                uint w_7 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S91 / 2U];
+                float _S94 = (*(&kernelContext_1)->ss_0)[vi_6 * 32U + jj_2];
+                if((_S91 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_7);
+                    _S68 = attnHi_0(w_7);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_7);
+                    _S68 = attnLo_0(w_7);
                 }
-                float _S63 = fma(_S62, _S36, s_0);
+                float _S95 = fma(_S94, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S63;
+                s_0 = _S95;
             }
             acc_0[3U] = s_0;
         }
-        uint e_4 = t_0 + 512U;
-        uint vi_7 = e_4 / 64U;
-        uint _S64 = e_4 % 64U;
-        bool _S65;
-        if(vi_7 < _S14)
+        uint e_5 = t_0 + 512U;
+        uint vi_7 = e_5 / 64U;
+        uint _S96 = e_5 % 64U;
+        bool _S97;
+        if(vi_7 < _S43)
         {
-            _S65 = ((*(&kernelContext_1)->vlo_0)[vi_7]) < (*(&kernelContext_1)->vhi_0)[vi_7];
+            _S97 = ((*(&kernelContext_1)->vlo_0)[vi_7]) < (*(&kernelContext_1)->vhi_0)[vi_7];
         }
         else
         {
-            _S65 = false;
+            _S97 = false;
         }
-        if(_S65)
+        if(_S97)
         {
-            float _S66 = acc_0[4U] * (*(&kernelContext_1)->va_0)[vi_7];
+            float _S98 = acc_0[4U] * (*(&kernelContext_1)->va_0)[vi_7];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_7];
-            s_0 = _S66;
+            s_0 = _S98;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_7])
@@ -720,39 +763,39 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_8 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S64 / 2U];
-                float _S67 = (*(&kernelContext_1)->ss_0)[vi_7 * 32U + jj_2];
-                if((_S64 & 1U) != 0U)
+                uint w_8 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S96 / 2U];
+                float _S99 = (*(&kernelContext_1)->ss_0)[vi_7 * 32U + jj_2];
+                if((_S96 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_8);
+                    _S68 = attnHi_0(w_8);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_8);
+                    _S68 = attnLo_0(w_8);
                 }
-                float _S68 = fma(_S67, _S36, s_0);
+                float _S100 = fma(_S99, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S68;
+                s_0 = _S100;
             }
             acc_0[4U] = s_0;
         }
-        uint e_5 = t_0 + 640U;
-        uint vi_8 = e_5 / 64U;
-        uint _S69 = e_5 % 64U;
-        bool _S70;
-        if(vi_8 < _S14)
+        uint e_6 = t_0 + 640U;
+        uint vi_8 = e_6 / 64U;
+        uint _S101 = e_6 % 64U;
+        bool _S102;
+        if(vi_8 < _S43)
         {
-            _S70 = ((*(&kernelContext_1)->vlo_0)[vi_8]) < (*(&kernelContext_1)->vhi_0)[vi_8];
+            _S102 = ((*(&kernelContext_1)->vlo_0)[vi_8]) < (*(&kernelContext_1)->vhi_0)[vi_8];
         }
         else
         {
-            _S70 = false;
+            _S102 = false;
         }
-        if(_S70)
+        if(_S102)
         {
-            float _S71 = acc_0[5U] * (*(&kernelContext_1)->va_0)[vi_8];
+            float _S103 = acc_0[5U] * (*(&kernelContext_1)->va_0)[vi_8];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_8];
-            s_0 = _S71;
+            s_0 = _S103;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_8])
@@ -762,39 +805,39 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_9 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S69 / 2U];
-                float _S72 = (*(&kernelContext_1)->ss_0)[vi_8 * 32U + jj_2];
-                if((_S69 & 1U) != 0U)
+                uint w_9 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S101 / 2U];
+                float _S104 = (*(&kernelContext_1)->ss_0)[vi_8 * 32U + jj_2];
+                if((_S101 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_9);
+                    _S68 = attnHi_0(w_9);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_9);
+                    _S68 = attnLo_0(w_9);
                 }
-                float _S73 = fma(_S72, _S36, s_0);
+                float _S105 = fma(_S104, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S73;
+                s_0 = _S105;
             }
             acc_0[5U] = s_0;
         }
-        uint e_6 = t_0 + 768U;
-        uint vi_9 = e_6 / 64U;
-        uint _S74 = e_6 % 64U;
-        bool _S75;
-        if(vi_9 < _S14)
+        uint e_7 = t_0 + 768U;
+        uint vi_9 = e_7 / 64U;
+        uint _S106 = e_7 % 64U;
+        bool _S107;
+        if(vi_9 < _S43)
         {
-            _S75 = ((*(&kernelContext_1)->vlo_0)[vi_9]) < (*(&kernelContext_1)->vhi_0)[vi_9];
+            _S107 = ((*(&kernelContext_1)->vlo_0)[vi_9]) < (*(&kernelContext_1)->vhi_0)[vi_9];
         }
         else
         {
-            _S75 = false;
+            _S107 = false;
         }
-        if(_S75)
+        if(_S107)
         {
-            float _S76 = acc_0[6U] * (*(&kernelContext_1)->va_0)[vi_9];
+            float _S108 = acc_0[6U] * (*(&kernelContext_1)->va_0)[vi_9];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_9];
-            s_0 = _S76;
+            s_0 = _S108;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_9])
@@ -804,39 +847,39 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_10 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S74 / 2U];
-                float _S77 = (*(&kernelContext_1)->ss_0)[vi_9 * 32U + jj_2];
-                if((_S74 & 1U) != 0U)
+                uint w_10 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S106 / 2U];
+                float _S109 = (*(&kernelContext_1)->ss_0)[vi_9 * 32U + jj_2];
+                if((_S106 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_10);
+                    _S68 = attnHi_0(w_10);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_10);
+                    _S68 = attnLo_0(w_10);
                 }
-                float _S78 = fma(_S77, _S36, s_0);
+                float _S110 = fma(_S109, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S78;
+                s_0 = _S110;
             }
             acc_0[6U] = s_0;
         }
-        uint e_7 = t_0 + 896U;
-        uint vi_10 = e_7 / 64U;
-        uint _S79 = e_7 % 64U;
-        bool _S80;
-        if(vi_10 < _S14)
+        uint e_8 = t_0 + 896U;
+        uint vi_10 = e_8 / 64U;
+        uint _S111 = e_8 % 64U;
+        bool _S112;
+        if(vi_10 < _S43)
         {
-            _S80 = ((*(&kernelContext_1)->vlo_0)[vi_10]) < (*(&kernelContext_1)->vhi_0)[vi_10];
+            _S112 = ((*(&kernelContext_1)->vlo_0)[vi_10]) < (*(&kernelContext_1)->vhi_0)[vi_10];
         }
         else
         {
-            _S80 = false;
+            _S112 = false;
         }
-        if(_S80)
+        if(_S112)
         {
-            float _S81 = acc_0[7U] * (*(&kernelContext_1)->va_0)[vi_10];
+            float _S113 = acc_0[7U] * (*(&kernelContext_1)->va_0)[vi_10];
             jj_2 = (*(&kernelContext_1)->vlo_0)[vi_10];
-            s_0 = _S81;
+            s_0 = _S113;
             for(;;)
             {
                 if(jj_2 < (*(&kernelContext_1)->vhi_0)[vi_10])
@@ -846,40 +889,40 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
                 {
                     break;
                 }
-                uint w_11 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S79 / 2U];
-                float _S82 = (*(&kernelContext_1)->ss_0)[vi_10 * 32U + jj_2];
-                if((_S79 & 1U) != 0U)
+                uint w_11 = (*(&kernelContext_1)->kvs_0)[jj_2 * 32U + _S111 / 2U];
+                float _S114 = (*(&kernelContext_1)->ss_0)[vi_10 * 32U + jj_2];
+                if((_S111 & 1U) != 0U)
                 {
-                    _S36 = attnHi_0(w_11);
+                    _S68 = attnHi_0(w_11);
                 }
                 else
                 {
-                    _S36 = attnLo_0(w_11);
+                    _S68 = attnLo_0(w_11);
                 }
-                float _S83 = fma(_S82, _S36, s_0);
+                float _S115 = fma(_S114, _S68, s_0);
                 jj_2 = jj_2 + 1U;
-                s_0 = _S83;
+                s_0 = _S115;
             }
             acc_0[7U] = s_0;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         b_2 = b_2 + 32U;
     }
-    uint _S84 = decode2AccBase_0((&kernelContext_1)->p_1);
-    if(t_0 < _S14)
+    uint _S116 = decode2AccBase_0((&kernelContext_1)->p_1);
+    if(t_0 < _S43)
     {
-        uint _S85 = (&kernelContext_1)->p_1->rowFirst_0;
-        uint _S86 = t_0 / hpk_0;
-        uint row_2 = _S85 + _S86;
-        uint _S87 = decode2Keys_0((&kernelContext_1)->p_1, row_2);
-        if(start_0 < _S87)
+        uint _S117 = (&kernelContext_1)->p_1->rowFirst_0;
+        uint _S118 = t_0 / hpk_0;
+        uint row_2 = _S117 + _S118;
+        uint _S119 = decode2Keys_0((&kernelContext_1)->p_1, row_2);
+        if(start_0 < _S119)
         {
-            uint _S88 = kvHead_1 * hpk_0;
-            uint _S89 = t_0 % hpk_0;
-            uint _S90 = decode2Partial_0((&kernelContext_1)->p_1, row_2, _S88 + _S89, part_1);
-            uint _S91 = 2U * _S90;
-            *((&kernelContext_1)->partials_0+_S91) = (*(&kernelContext_1)->vm_0)[t_0];
-            *((&kernelContext_1)->partials_0+(_S91 + 1U)) = (*(&kernelContext_1)->vl_0)[t_0];
+            uint _S120 = kvHead_1 * hpk_0;
+            uint _S121 = t_0 % hpk_0;
+            uint _S122 = decode2Partial_0((&kernelContext_1)->p_1, row_2, _S120 + _S121, part_1);
+            uint _S123 = 2U * _S122;
+            *((&kernelContext_1)->partials_0+_S123) = (*(&kernelContext_1)->vm_0)[t_0];
+            *((&kernelContext_1)->partials_0+(_S123 + 1U)) = (*(&kernelContext_1)->vl_0)[t_0];
         }
     }
     for(;;)
@@ -890,20 +933,20 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
             {
                 uint vi_11 = t_0 / 64U;
                 uint d_0 = t_0 % 64U;
-                if(vi_11 >= _S14)
+                if(vi_11 >= _S43)
                 {
                     break;
                 }
-                uint _S92 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S93 = vi_11 / hpk_0;
-                uint row_3 = _S92 + _S93;
-                uint _S94 = decode2Keys_0((&kernelContext_1)->p_1, row_3);
-                if(start_0 < _S94)
+                uint _S124 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S125 = vi_11 / hpk_0;
+                uint row_3 = _S124 + _S125;
+                uint _S126 = decode2Keys_0((&kernelContext_1)->p_1, row_3);
+                if(start_0 < _S126)
                 {
-                    uint _S95 = kvHead_1 * hpk_0;
-                    uint _S96 = vi_11 % hpk_0;
-                    uint _S97 = decode2Partial_0((&kernelContext_1)->p_1, row_3, _S95 + _S96, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S97 * 64U + d_0)) = acc_0[0U];
+                    uint _S127 = kvHead_1 * hpk_0;
+                    uint _S128 = vi_11 % hpk_0;
+                    uint _S129 = decode2Partial_0((&kernelContext_1)->p_1, row_3, _S127 + _S128, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S129 * 64U + d_0)) = acc_0[0U];
                 }
                 break;
             }
@@ -913,23 +956,23 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         {
             for(;;)
             {
-                uint e_8 = t_0 + 128U;
-                uint vi_12 = e_8 / 64U;
-                uint d_1 = e_8 % 64U;
-                if(vi_12 >= _S14)
+                uint e_9 = t_0 + 128U;
+                uint vi_12 = e_9 / 64U;
+                uint d_1 = e_9 % 64U;
+                if(vi_12 >= _S43)
                 {
                     break;
                 }
-                uint _S98 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S99 = vi_12 / hpk_0;
-                uint row_4 = _S98 + _S99;
-                uint _S100 = decode2Keys_0((&kernelContext_1)->p_1, row_4);
-                if(start_0 < _S100)
+                uint _S130 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S131 = vi_12 / hpk_0;
+                uint row_4 = _S130 + _S131;
+                uint _S132 = decode2Keys_0((&kernelContext_1)->p_1, row_4);
+                if(start_0 < _S132)
                 {
-                    uint _S101 = kvHead_1 * hpk_0;
-                    uint _S102 = vi_12 % hpk_0;
-                    uint _S103 = decode2Partial_0((&kernelContext_1)->p_1, row_4, _S101 + _S102, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S103 * 64U + d_1)) = acc_0[1U];
+                    uint _S133 = kvHead_1 * hpk_0;
+                    uint _S134 = vi_12 % hpk_0;
+                    uint _S135 = decode2Partial_0((&kernelContext_1)->p_1, row_4, _S133 + _S134, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S135 * 64U + d_1)) = acc_0[1U];
                 }
                 break;
             }
@@ -939,23 +982,23 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         {
             for(;;)
             {
-                uint e_9 = t_0 + 256U;
-                uint vi_13 = e_9 / 64U;
-                uint d_2 = e_9 % 64U;
-                if(vi_13 >= _S14)
+                uint e_10 = t_0 + 256U;
+                uint vi_13 = e_10 / 64U;
+                uint d_2 = e_10 % 64U;
+                if(vi_13 >= _S43)
                 {
                     break;
                 }
-                uint _S104 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S105 = vi_13 / hpk_0;
-                uint row_5 = _S104 + _S105;
-                uint _S106 = decode2Keys_0((&kernelContext_1)->p_1, row_5);
-                if(start_0 < _S106)
+                uint _S136 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S137 = vi_13 / hpk_0;
+                uint row_5 = _S136 + _S137;
+                uint _S138 = decode2Keys_0((&kernelContext_1)->p_1, row_5);
+                if(start_0 < _S138)
                 {
-                    uint _S107 = kvHead_1 * hpk_0;
-                    uint _S108 = vi_13 % hpk_0;
-                    uint _S109 = decode2Partial_0((&kernelContext_1)->p_1, row_5, _S107 + _S108, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S109 * 64U + d_2)) = acc_0[2U];
+                    uint _S139 = kvHead_1 * hpk_0;
+                    uint _S140 = vi_13 % hpk_0;
+                    uint _S141 = decode2Partial_0((&kernelContext_1)->p_1, row_5, _S139 + _S140, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S141 * 64U + d_2)) = acc_0[2U];
                 }
                 break;
             }
@@ -965,23 +1008,23 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         {
             for(;;)
             {
-                uint e_10 = t_0 + 384U;
-                uint vi_14 = e_10 / 64U;
-                uint d_3 = e_10 % 64U;
-                if(vi_14 >= _S14)
+                uint e_11 = t_0 + 384U;
+                uint vi_14 = e_11 / 64U;
+                uint d_3 = e_11 % 64U;
+                if(vi_14 >= _S43)
                 {
                     break;
                 }
-                uint _S110 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S111 = vi_14 / hpk_0;
-                uint row_6 = _S110 + _S111;
-                uint _S112 = decode2Keys_0((&kernelContext_1)->p_1, row_6);
-                if(start_0 < _S112)
+                uint _S142 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S143 = vi_14 / hpk_0;
+                uint row_6 = _S142 + _S143;
+                uint _S144 = decode2Keys_0((&kernelContext_1)->p_1, row_6);
+                if(start_0 < _S144)
                 {
-                    uint _S113 = kvHead_1 * hpk_0;
-                    uint _S114 = vi_14 % hpk_0;
-                    uint _S115 = decode2Partial_0((&kernelContext_1)->p_1, row_6, _S113 + _S114, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S115 * 64U + d_3)) = acc_0[3U];
+                    uint _S145 = kvHead_1 * hpk_0;
+                    uint _S146 = vi_14 % hpk_0;
+                    uint _S147 = decode2Partial_0((&kernelContext_1)->p_1, row_6, _S145 + _S146, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S147 * 64U + d_3)) = acc_0[3U];
                 }
                 break;
             }
@@ -991,23 +1034,23 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         {
             for(;;)
             {
-                uint e_11 = t_0 + 512U;
-                uint vi_15 = e_11 / 64U;
-                uint d_4 = e_11 % 64U;
-                if(vi_15 >= _S14)
+                uint e_12 = t_0 + 512U;
+                uint vi_15 = e_12 / 64U;
+                uint d_4 = e_12 % 64U;
+                if(vi_15 >= _S43)
                 {
                     break;
                 }
-                uint _S116 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S117 = vi_15 / hpk_0;
-                uint row_7 = _S116 + _S117;
-                uint _S118 = decode2Keys_0((&kernelContext_1)->p_1, row_7);
-                if(start_0 < _S118)
+                uint _S148 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S149 = vi_15 / hpk_0;
+                uint row_7 = _S148 + _S149;
+                uint _S150 = decode2Keys_0((&kernelContext_1)->p_1, row_7);
+                if(start_0 < _S150)
                 {
-                    uint _S119 = kvHead_1 * hpk_0;
-                    uint _S120 = vi_15 % hpk_0;
-                    uint _S121 = decode2Partial_0((&kernelContext_1)->p_1, row_7, _S119 + _S120, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S121 * 64U + d_4)) = acc_0[4U];
+                    uint _S151 = kvHead_1 * hpk_0;
+                    uint _S152 = vi_15 % hpk_0;
+                    uint _S153 = decode2Partial_0((&kernelContext_1)->p_1, row_7, _S151 + _S152, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S153 * 64U + d_4)) = acc_0[4U];
                 }
                 break;
             }
@@ -1017,23 +1060,23 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         {
             for(;;)
             {
-                uint e_12 = t_0 + 640U;
-                uint vi_16 = e_12 / 64U;
-                uint d_5 = e_12 % 64U;
-                if(vi_16 >= _S14)
+                uint e_13 = t_0 + 640U;
+                uint vi_16 = e_13 / 64U;
+                uint d_5 = e_13 % 64U;
+                if(vi_16 >= _S43)
                 {
                     break;
                 }
-                uint _S122 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S123 = vi_16 / hpk_0;
-                uint row_8 = _S122 + _S123;
-                uint _S124 = decode2Keys_0((&kernelContext_1)->p_1, row_8);
-                if(start_0 < _S124)
+                uint _S154 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S155 = vi_16 / hpk_0;
+                uint row_8 = _S154 + _S155;
+                uint _S156 = decode2Keys_0((&kernelContext_1)->p_1, row_8);
+                if(start_0 < _S156)
                 {
-                    uint _S125 = kvHead_1 * hpk_0;
-                    uint _S126 = vi_16 % hpk_0;
-                    uint _S127 = decode2Partial_0((&kernelContext_1)->p_1, row_8, _S125 + _S126, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S127 * 64U + d_5)) = acc_0[5U];
+                    uint _S157 = kvHead_1 * hpk_0;
+                    uint _S158 = vi_16 % hpk_0;
+                    uint _S159 = decode2Partial_0((&kernelContext_1)->p_1, row_8, _S157 + _S158, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S159 * 64U + d_5)) = acc_0[5U];
                 }
                 break;
             }
@@ -1043,23 +1086,23 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         {
             for(;;)
             {
-                uint e_13 = t_0 + 768U;
-                uint vi_17 = e_13 / 64U;
-                uint d_6 = e_13 % 64U;
-                if(vi_17 >= _S14)
+                uint e_14 = t_0 + 768U;
+                uint vi_17 = e_14 / 64U;
+                uint d_6 = e_14 % 64U;
+                if(vi_17 >= _S43)
                 {
                     break;
                 }
-                uint _S128 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S129 = vi_17 / hpk_0;
-                uint row_9 = _S128 + _S129;
-                uint _S130 = decode2Keys_0((&kernelContext_1)->p_1, row_9);
-                if(start_0 < _S130)
+                uint _S160 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S161 = vi_17 / hpk_0;
+                uint row_9 = _S160 + _S161;
+                uint _S162 = decode2Keys_0((&kernelContext_1)->p_1, row_9);
+                if(start_0 < _S162)
                 {
-                    uint _S131 = kvHead_1 * hpk_0;
-                    uint _S132 = vi_17 % hpk_0;
-                    uint _S133 = decode2Partial_0((&kernelContext_1)->p_1, row_9, _S131 + _S132, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S133 * 64U + d_6)) = acc_0[6U];
+                    uint _S163 = kvHead_1 * hpk_0;
+                    uint _S164 = vi_17 % hpk_0;
+                    uint _S165 = decode2Partial_0((&kernelContext_1)->p_1, row_9, _S163 + _S164, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S165 * 64U + d_6)) = acc_0[6U];
                 }
                 break;
             }
@@ -1069,23 +1112,23 @@ uint decode2Partial_0(const Decode2Params_0 constant* p_4, uint row_1, uint head
         {
             for(;;)
             {
-                uint e_14 = t_0 + 896U;
-                uint vi_18 = e_14 / 64U;
-                uint d_7 = e_14 % 64U;
-                if(vi_18 >= _S14)
+                uint e_15 = t_0 + 896U;
+                uint vi_18 = e_15 / 64U;
+                uint d_7 = e_15 % 64U;
+                if(vi_18 >= _S43)
                 {
                     break;
                 }
-                uint _S134 = (&kernelContext_1)->p_1->rowFirst_0;
-                uint _S135 = vi_18 / hpk_0;
-                uint row_10 = _S134 + _S135;
-                uint _S136 = decode2Keys_0((&kernelContext_1)->p_1, row_10);
-                if(start_0 < _S136)
+                uint _S166 = (&kernelContext_1)->p_1->rowFirst_0;
+                uint _S167 = vi_18 / hpk_0;
+                uint row_10 = _S166 + _S167;
+                uint _S168 = decode2Keys_0((&kernelContext_1)->p_1, row_10);
+                if(start_0 < _S168)
                 {
-                    uint _S137 = kvHead_1 * hpk_0;
-                    uint _S138 = vi_18 % hpk_0;
-                    uint _S139 = decode2Partial_0((&kernelContext_1)->p_1, row_10, _S137 + _S138, part_1);
-                    *((&kernelContext_1)->partials_0+(_S84 + _S139 * 64U + d_7)) = acc_0[7U];
+                    uint _S169 = kvHead_1 * hpk_0;
+                    uint _S170 = vi_18 % hpk_0;
+                    uint _S171 = decode2Partial_0((&kernelContext_1)->p_1, row_10, _S169 + _S170, part_1);
+                    *((&kernelContext_1)->partials_0+(_S116 + _S171 * 64U + d_7)) = acc_0[7U];
                 }
                 break;
             }

@@ -178,16 +178,16 @@ abstract class DecodeAttentionConformance {
         }
     }
 
-    /** Runs body with the portable kernel, then (where it runs) the SIMD-group kernel: the same order, the same bits. */
+    /** Runs body in every kernel mapping (where it runs; else the portable kernel stands in): the same order, the same bits. */
     void forEachMapping(Runnable body) {
-        boolean saved = DecodeAttention.forcePortable;
+        var saved = DecodeAttention.forceMapping;
         try {
-            DecodeAttention.forcePortable = true;
-            body.run();
-            DecodeAttention.forcePortable = false;
-            body.run();
+            for (var mapping : DecodeAttention.Mapping.values()) {
+                DecodeAttention.forceMapping = mapping;
+                body.run();
+            }
         } finally {
-            DecodeAttention.forcePortable = saved;
+            DecodeAttention.forceMapping = saved;
         }
     }
 

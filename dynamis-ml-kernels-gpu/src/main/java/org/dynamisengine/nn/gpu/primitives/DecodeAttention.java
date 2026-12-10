@@ -30,9 +30,10 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
  *       ({@link #partitionSize}). Partition j covers keys [j S, min((j+1) S, n)), so there are ⌈n / S⌉ partitions: 16
  *       to 32 from 512 keys up, fewer below, never more than 128. The plan depends on n only; boundaries are absolute
  *       key positions, so rows of one pass in the same range share every full partition.
- *   <li><b>Scores.</b> {@code s = fl(scale * dot(q, k))}. The dot product takes 8 interleaved lanes (lane l sums
- *       dimensions l, l + 8, .. as an fma chain in order; FP16 products are exact in FP32), combined as
- *       {@code ((l0 + l4) + (l2 + l6)) + ((l1 + l5) + (l3 + l7))}, the kit's {@code combineLanes}.
+ *   <li><b>Scores.</b> {@code s = fl(scale * dot(q, k))}. The dot product (D1): lane l of 32 runs an fma chain over
+ *       its D/32 consecutive dimensions in order (FP16 products are exact in FP32); then a tree combines the lanes at
+ *       strides 16, 8, 4, 2, 1, lane t taking lane t + w. The tree is defined by its pairings: an xor butterfly is the
+ *       same order (each step adds the same two values; IEEE addition is commutative).
  *   <li><b>Online softmax within a partition,</b> in batches of 32 keys at absolute multiples of 32, in key order,
  *       over the batch's keys inside the window [windowStart, n): {@code m' = max(m, max s)}; {@code a = exp(m - m')}
  *       (0 while the partition is empty, 1 when {@code m' = m}); {@code l = l a}, then {@code l = l + p} per key;
@@ -40,10 +41,11 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
  *       key inside the window changes nothing.
  *   <li><b>Partials:</b> (m, l, acc) in FP32 per partition; a partition with no key in the window is empty
  *       (m = -infinity).
- *   <li><b>Merge:</b> a pairwise tree over the partition index 0 .. P - 1 in rounds ((0,1), (2,3), .. then pairs of
- *       pairs; an odd last element is carried up). Merging with an empty partial returns the other unchanged;
- *       otherwise {@code M = max(ma, mb)}, {@code l = la exp(ma - M) + lb exp(mb - M)} and acc likewise per dimension.
- *       {@code O = acc / l}.
+ *   <li><b>Merge</b> (D4): {@code M} = the max of m over the non-empty partitions (exact in any order);
+ *       {@code w = exp(m - M)} per non-empty partition. l and each dimension of acc are summed over the compacted,
+ *       index-ordered list of non-empty partitions, terms {@code fl(l w)} and {@code fl(acc w)}, in a pairwise tree in
+ *       rounds ((0,1), (2,3), .. then pairs of pairs; an odd last element is carried up). {@code O = acc / l}; with no
+ *       non-empty partition (nothing attended), O = 0.
  * </ol>
  * Exponentials are the kit's software exp ({@code ReproducibleMath.exp}) in the FIXED build and fast exact mode; in
  * default mode a device may use its own exp, deterministic on the same device and OS build.
@@ -60,13 +62,23 @@ public final class DecodeAttention implements AutoCloseable {
 
     /** Query vectors a group of the portable kernel holds (rows times query heads per KV head). */
     static final int VMAX = 16;
-    /** Query vectors a group of the SIMD-group kernel holds: 16 rows of 4 query heads. */
+    /** Query vectors a group of the SIMD-group kernels holds: 16 rows of 4 query heads. */
     static final int SIMD_VMAX = 64;
+
     /**
-     * Test knob: the portable kernel everywhere. The SIMD-group kernel (32-wide subgroups with shuffle and arithmetic;
-     * head dimension 64 or 128) computes the same order, so the same bits.
+     * The kernel mapping, outside the contract (every mapping computes the same order, so the same bits):
+     * <ul>
+     *   <li>{@code STAGED} (the default where 32-wide subgroups with shuffle and arithmetic exist, D 64 or 128): K and
+     *       V batches staged once per group in group memory, a SIMD group per vector;
+     *   <li>{@code REGISTER}: query vectors in registers, four per SIMD group; K and V read straight from memory, no
+     *       group memory. Measured 2-6x slower than STAGED (2026-12-09): one SIMD group walks a whole partition key by
+     *       key, too few threads to hide memory latency with C2.4's 16-32 partitions;
+     *   <li>{@code PORTABLE}: every device.
+     * </ul>
      */
-    static volatile boolean forcePortable = Boolean.getBoolean("dynamismlkernels.attention.portable");
+    enum Mapping { REGISTER, STAGED, PORTABLE }
+    /** Test knob: a mapping to use where it runs, instead of the default. */
+    static volatile Mapping forceMapping = null;
     private static final List<Access> ATTEND = List.of(Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ);
     private static final List<Access> MERGE = List.of(Access.READ, Access.WRITE);
 
@@ -109,8 +121,9 @@ public final class DecodeAttention implements AutoCloseable {
         if (queries < 1 || queries > 16 || keys < queries) throw new IllegalArgumentException(queries + " rows over " + keys + " keys");
         if (window < 0) throw new IllegalArgumentException("window " + window);
         int hpk = heads / kvHeads;
-        boolean simd = simdFits && !forcePortable && (d == 64 || d == 128) && hpk <= SIMD_VMAX;
-        int rowsPerGroup = (simd ? SIMD_VMAX : VMAX) / hpk;
+        var mapping = !simdFits || hpk > SIMD_VMAX ? Mapping.PORTABLE : forceMapping != null ? forceMapping : Mapping.STAGED;
+        if (mapping == Mapping.STAGED && d == 256) mapping = Mapping.PORTABLE;
+        int rowsPerGroup = (mapping == Mapping.PORTABLE ? VMAX : SIMD_VMAX) / hpk;
         int[] n = new int[queries];
         int stride = 0;
         for (int r = 0; r < queries; r++) { n[r] = keys - queries + 1 + r; stride = Math.max(stride, partitions(n[r])); }
@@ -126,7 +139,11 @@ public final class DecodeAttention implements AutoCloseable {
                 int count = last - first + 1;
                 byte[] params = params(block, heads, kvHeads, queries, keys, d, scale, c.pageSize(), window, first, count, size, stride);
                 int vectors = count * hpk;
-                var pipeline = simd ? simdAttend(d, vectors <= 4 ? 128 : 512, vectors <= 16 ? 1 : 4) : attend(d, vectors <= 4 ? 4 : VMAX);
+                var pipeline = switch (mapping) {
+                    case REGISTER -> registerAttend(d, vectors <= 4 ? 32 : vectors <= 16 ? 128 : vectors <= 32 ? 256 : 512);
+                    case STAGED -> simdAttend(d, vectors <= 4 ? 128 : 512, vectors <= 16 ? 1 : 4);
+                    case PORTABLE -> attend(d, vectors <= 4 ? 4 : VMAX);
+                };
                 encoder.dispatch(pipeline, Map.of(0, q, 1, cache.keys(layer), 2, cache.values(layer), 3, partials, 4, table),
                         params, new Dimensions(partitions(n[last]), kvHeads, 1), "attention.decode.v2");
                 first = last + 1;
@@ -142,7 +159,7 @@ public final class DecodeAttention implements AutoCloseable {
             int window, int rowFirst, int rowCount, int partSize, int partStride) {
         return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys).u32("headDim", d)
                 .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).u32("rowCount", rowCount)
-                .u32("partSize", partSize).u32("partStride", partStride).u32("partShift", partitionShift).bytes();
+                .u32("partSize", partSize).u32("partStride", partStride).bytes();
     }
 
     private GpuComputePipeline attend(int d, int tier) {
@@ -155,6 +172,13 @@ public final class DecodeAttention implements AutoCloseable {
         return pipelines.computeIfAbsent(name + "/" + perSimd, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
                 Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
                 Map.of("VPS", perSimd, "REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
+    }
+
+    private GpuComputePipeline registerAttend(int d, int threads) {
+        String name = "attn_decode2r_" + d + "_" + threads;
+        return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
+                Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
+                Map.of("REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
     }
 
     private GpuComputePipeline merge(int d) {
@@ -171,12 +195,9 @@ public final class DecodeAttention implements AutoCloseable {
     /** The partition size for a row with {@code keys} keys: {@code max(32, 2^(k-4))} for keys in [2^k, 2^(k+1)). */
     public static int partitionSize(int keys) {
         if (keys < 1) throw new IllegalArgumentException("a row attends at least one key: " + keys);
-        int k = 31 - Integer.numberOfLeadingZeros(keys), shift = partitionShift;
-        return Math.max(BATCH, k >= shift ? 1 << (k - shift) : 1);
+        int k = 31 - Integer.numberOfLeadingZeros(keys);
+        return Math.max(BATCH, k >= 4 ? 1 << (k - 4) : 1);
     }
-
-    /** Measurement knob for decision W2-D3 only: the size table's shift (C2.4: 4, so 16 to 32 partitions). */
-    static volatile int partitionShift = 4;
 
     /** The partition count for a row with {@code keys} keys: ⌈keys / partitionSize(keys)⌉. */
     public static int partitions(int keys) {
@@ -207,10 +228,7 @@ public final class DecodeAttention implements AutoCloseable {
         int size = partitionSize(keys), count = partitions(keys);
         Partial[] parts = new Partial[count];
         for (int j = 0; j < count; j++) parts[j] = partition(qf, kv, j * size, Math.min((j + 1) * size, keys), windowStart, scale);
-        Partial result = tree(parts);
-        float[] o = new float[d];
-        for (int i = 0; i < d; i++) o[i] = result.acc[i] / result.l;
-        return o;
+        return merge(parts, d);
     }
 
     /** One partition's partial over keys [start, end), attending those at or after {@code windowStart}. */
@@ -240,34 +258,50 @@ public final class DecodeAttention implements AutoCloseable {
         return part;
     }
 
-    /** dot(q, k_j): 8 interleaved fma lanes in dimension order, combined as the kit's combineLanes. */
+    /** dot(q, k_j): 32 lanes, each an fma chain over its D/32 consecutive dimensions, then the tree at strides 16 .. 1. */
     static float dot(float[] q, KeyValues kv, int j) {
-        float[] lane = new float[8];
-        for (int i = 0; i < q.length; i++) lane[i % 8] = Math.fma(q[i], Float.float16ToFloat(kv.key(j, i)), lane[i % 8]);
-        return ((lane[0] + lane[4]) + (lane[2] + lane[6])) + ((lane[1] + lane[5]) + (lane[3] + lane[7]));
+        float[] lane = new float[32];
+        int per = q.length / 32;
+        for (int l = 0; l < 32; l++)
+            for (int i = l * per; i < (l + 1) * per; i++) lane[l] = Math.fma(q[i], Float.float16ToFloat(kv.key(j, i)), lane[l]);
+        for (int w = 16; w > 0; w /= 2) for (int t = 0; t < w; t++) lane[t] = lane[t] + lane[t + w];
+        return lane[0];
     }
 
-    /** The pairwise merge tree over the partition index, in rounds; an odd last element is carried up. */
-    static Partial tree(Partial[] parts) {
-        Partial[] level = parts;
-        while (level.length > 1) {
-            Partial[] next = new Partial[Math.ceilDiv(level.length, 2)];
-            for (int i = 0; i < level.length; i += 2) next[i / 2] = i + 1 < level.length ? merge(level[i], level[i + 1]) : level[i];
-            level = next;
+    /** D4: the global max over non-empty partials, one weight each, then the pairwise tree sums over the compacted list. */
+    static float[] merge(Partial[] parts, int d) {
+        List<Partial> live = new ArrayList<>();
+        for (var part : parts) if (part.m != Float.NEGATIVE_INFINITY) live.add(part);
+        float[] o = new float[d];
+        if (live.isEmpty()) return o;
+        float m = Float.NEGATIVE_INFINITY;
+        for (var part : live) m = Math.max(m, part.m);
+        float[] l = new float[live.size()];
+        float[][] acc = new float[live.size()][d];
+        for (int i = 0; i < live.size(); i++) {
+            float w = exp(live.get(i).m - m);
+            l[i] = live.get(i).l * w;
+            for (int x = 0; x < d; x++) acc[i][x] = live.get(i).acc[x] * w;
+        }
+        float sum = tree(l);
+        float[] column = new float[live.size()];
+        for (int x = 0; x < d; x++) {
+            for (int i = 0; i < live.size(); i++) column[i] = acc[i][x];
+            o[x] = tree(column) / sum;
+        }
+        return o;
+    }
+
+    /** The pairwise tree sum in rounds ((0,1), (2,3), .. then pairs of pairs); an odd last element is carried up. */
+    static float tree(float[] values) {
+        float[] level = values.clone();
+        int count = level.length;
+        while (count > 1) {
+            int next = 0;
+            for (int i = 0; i < count; i += 2) level[next++] = i + 1 < count ? level[i] + level[i + 1] : level[i];
+            count = next;
         }
         return level[0];
-    }
-
-    /** Merges two partials; an empty one (m = -infinity) leaves the other unchanged. */
-    static Partial merge(Partial a, Partial b) {
-        if (a.m == Float.NEGATIVE_INFINITY) return b;
-        if (b.m == Float.NEGATIVE_INFINITY) return a;
-        float m = Math.max(a.m, b.m), ea = exp(a.m - m), eb = exp(b.m - m);
-        var out = Partial.empty(a.acc.length);
-        out.m = m;
-        out.l = a.l * ea + b.l * eb;
-        for (int i = 0; i < out.acc.length; i++) out.acc[i] = a.acc[i] * ea + b.acc[i] * eb;
-        return out;
     }
 
     static float exp(float x) { return ReproducibleMath.exp(x); }

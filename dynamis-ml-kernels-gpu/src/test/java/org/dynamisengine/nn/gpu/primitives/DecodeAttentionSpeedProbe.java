@@ -29,8 +29,9 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
     @Test void speed() {
         var r = new SplittableRandom(2410);
         var report = new StringBuilder("keys rows | today us (path) | v2 us | v2/today\n");
-        DecodeAttention.partitionShift = Integer.getInteger("phase2a.partitionShift", 4);
-        report.append("partition shift " + DecodeAttention.partitionShift + "\n");
+        String forced = System.getProperty("phase2a.attentionMapping");
+        DecodeAttention.forceMapping = forced == null ? null : DecodeAttention.Mapping.valueOf(forced);
+        report.append("mapping " + (forced == null ? "default" : forced) + "\n");
         for (int keys : new int[] {4096, 32768}) {
             try (var f = fill(8, 128, keys, r.split()); var today = AttentionF16.create(device, Precision.FP16);
                  var v2 = DecodeAttention.create(device, false)) {

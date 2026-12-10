@@ -10,8 +10,8 @@ import org.junit.jupiter.api.Test;
 /**
  * Contract v2 C2.4, portable: the partition plan's table, and a second formulation of the order, written
  * independently of {@link DecodeAttention#reference}, that must agree with it bit for bit. The second formulation
- * walks keys one at a time and finds batch edges from absolute positions, keeps every partial, and merges them with a
- * recursive tree.
+ * walks keys one at a time and finds batch edges from absolute positions, computes the dot product's lane tree as an xor
+ * butterfly, and merges with a recursive tree over the compacted non-empty partials.
  */
 class C24OrderTest {
     @Test void planTable() {
@@ -67,11 +67,14 @@ class C24OrderTest {
                 float[] scores = new float[hi - lo];
                 float best = Float.NEGATIVE_INFINITY;
                 for (int key = lo; key < hi; key++) {
-                    float[] lanes = new float[8];
-                    for (int lane = 0; lane < 8; lane++)
-                        for (int i = lane; i < d; i += 8) lanes[lane] = Math.fma(Float.float16ToFloat(q[i]), Float.float16ToFloat(kv.key(key, i)), lanes[lane]);
-                    float dot = ((lanes[0] + lanes[4]) + (lanes[2] + lanes[6])) + ((lanes[1] + lanes[5]) + (lanes[3] + lanes[7]));
-                    scores[key - lo] = scale * dot;
+                    float[] lanes = new float[32];
+                    for (int i = 0; i < d; i++) lanes[i / (d / 32)] = Math.fma(Float.float16ToFloat(q[i]), Float.float16ToFloat(kv.key(key, i)), lanes[i / (d / 32)]);
+                    for (int w = 16; w > 0; w >>= 1) {   // xor butterfly: every lane ends with lane 0's value
+                        float[] next = new float[32];
+                        for (int t = 0; t < 32; t++) next[t] = lanes[t] + lanes[t ^ w];
+                        lanes = next;
+                    }
+                    scores[key - lo] = scale * lanes[0];
                     best = Math.max(best, scores[key - lo]);
                 }
                 float mNew = Math.max(m[part], best);
@@ -86,27 +89,29 @@ class C24OrderTest {
                 m[part] = mNew;
             }
         }
-        float[][] state = merged(m, l, acc, 0, parts, 1);
+        // the compacted non-empty partials, their max, one weight each, and recursive tree sums
+        int[] live = java.util.stream.IntStream.range(0, parts).filter(i -> m[i] != Float.NEGATIVE_INFINITY).toArray();
         float[] o = new float[d];
-        for (int i = 0; i < d; i++) o[i] = state[2][i] / state[1][0];
+        if (live.length == 0) return o;
+        float top = Float.NEGATIVE_INFINITY;
+        for (int i : live) top = Math.max(top, m[i]);
+        float[] wl = new float[live.length];
+        float[][] wa = new float[d][live.length];
+        for (int x = 0; x < live.length; x++) {
+            float w = ReproducibleMath.exp(m[live[x]] - top);
+            wl[x] = l[live[x]] * w;
+            for (int i = 0; i < d; i++) wa[i][x] = acc[live[x]][i] * w;
+        }
+        float denominator = summed(wl, 0, live.length);
+        for (int i = 0; i < d; i++) o[i] = summed(wa[i], 0, live.length) / denominator;
         return o;
     }
 
-    /**
-     * The merge of partitions first, first + stride, .. (count of them) as the round-based pairwise tree computes it:
-     * rounds pair neighbours, so the tree over count leaves splits at the largest power of two below count.
-     * Returns {{m}, {l}, acc}.
-     */
-    static float[][] merged(float[] m, float[] l, float[][] acc, int first, int count, int stride) {
-        if (count == 1) return new float[][] {{m[first]}, {l[first]}, acc[first].clone()};
+    /** The round-based pairwise tree's sum of values[first .. first + count): its left subtree is the largest power of two below count. */
+    static float summed(float[] values, int first, int count) {
+        if (count == 1) return values[first];
         int left = Integer.highestOneBit(count - 1);
-        float[][] a = merged(m, l, acc, first, left, stride), b = merged(m, l, acc, first + left, count - left, stride);
-        if (a[0][0] == Float.NEGATIVE_INFINITY) return b;
-        if (b[0][0] == Float.NEGATIVE_INFINITY) return a;
-        float mm = Math.max(a[0][0], b[0][0]), ea = ReproducibleMath.exp(a[0][0] - mm), eb = ReproducibleMath.exp(b[0][0] - mm);
-        float[] out = new float[a[2].length];
-        for (int i = 0; i < out.length; i++) out[i] = a[2][i] * ea + b[2][i] * eb;
-        return new float[][] {{mm}, {a[1][0] * ea + b[1][0] * eb}, out};
+        return summed(values, first, left) + summed(values, first + left, count - left);
     }
 
     /** Keys and values uniform in [-1, 1] (some scaled up, so scores span a range), generated once. */

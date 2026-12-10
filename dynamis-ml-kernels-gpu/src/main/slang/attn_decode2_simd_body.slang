@@ -3,7 +3,7 @@
 // and V once in group memory (rows padded to D/2 + 1 words, so lanes reading different keys use different banks); every
 // query vector of the dispatch's rows on that KV head's query heads then reads them there (keys outer: one load per
 // batch for all rows and heads). Each SIMD group takes VPS vectors in turn; for each, lane j takes key j:
-//   - the score: 8 interleaved fma lanes over the dimensions, combineLanes, times the scale;
+//   - the score (D1): 32 lane sums of consecutive dimensions, the lane tree, times the scale;
 //   - the batch max (a subgroup max: max is exact and order-free), the rescale and lane j's weight;
 //   - l = l a + p.. and acc = acc a, fma(p, v, acc).. in key order, each weight broadcast from its lane; lane x holds
 //     dimension words x, x + 32, ...
@@ -109,21 +109,23 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
             float s = negInf;   // a key outside the vector's range is not attended
             if (valid)
             {
-                // the score for key `lane`: 8 interleaved fma lanes in dimension order, combineLanes, the scale
-                float ln[8];
-                [ForceUnroll] for (uint x = 0; x < 8; x++) ln[x] = 0.0f;
+                // the score for key `lane` (D1): 32 lane sums of consecutive dimensions, then the lane tree
+                float ln[32];
                 uint qBase = (head * p.queries + row) * D2;
-                for (uint c = 0; c < D2; c += 4)
+                [ForceUnroll]
+                for (uint x = 0; x < 32; x++)
                 {
+                    float a = 0.0f;
                     [ForceUnroll]
-                    for (uint x = 0; x < 4; x++)
+                    for (uint cc = 0; cc < D2 / 32; cc++)
                     {
-                        uint qw = q[qBase + c + x], kw = ks[lane * STRIDE + c + x];
-                        ln[2 * x] = fma(attnLo(qw), attnLo(kw), ln[2 * x]);
-                        ln[2 * x + 1] = fma(attnHi(qw), attnHi(kw), ln[2 * x + 1]);
+                        uint c = x * (D2 / 32) + cc, qw = q[qBase + c], kw = ks[lane * STRIDE + c];
+                        a = fma(attnLo(qw), attnLo(kw), a);
+                        a = fma(attnHi(qw), attnHi(kw), a);
                     }
+                    ln[x] = a;
                 }
-                s = p.scale * combineLanes(ln[0], ln[1], ln[2], ln[3], ln[4], ln[5], ln[6], ln[7]);
+                s = p.scale * decode2Tree32(ln);
             }
             float m1 = max(m[u], WaveActiveMax(s));
             float a = m[u] == negInf ? 0.0f : attentionExp(m[u] - m1);

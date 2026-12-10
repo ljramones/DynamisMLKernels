@@ -1,7 +1,7 @@
 // Contract v2 C2.4 decode attention (Phase 2a W2): one group per (KV head, partition) takes every query vector of the
 // dispatch's rows on that KV head's query heads (at most VTIER) and walks the partition's keys once, in batches of 32
 // at absolute positions (keys outer: each K and V batch is read once and applied to every vector). Per batch and
-// vector: the scores (8 interleaved fma lanes, combineLanes), the batch max, the rescale a = exp(m - m'), the weights
+// vector: the scores (D1: 32 lanes of consecutive dimensions, then the lane tree), the batch max, the rescale a = exp(m - m'), the weights
 // p = exp(s - m'), then l = l a + p.. and acc = acc a, fma(p, v, acc).. in key order. A key past a row's end or before
 // its window is not attended. Writes each row's (m, l, acc) for the partitions of its plan; attn_decode2_combine merges
 // them. The entry file defines DMAX and ENTRY.
@@ -71,26 +71,29 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         }
         GroupMemoryBarrierWithGroupSync();
 
-        // scores: dot(q, k) in 8 interleaved fma lanes, combined as combineLanes, times the scale
+        // scores: dot(q, k) by D1, times the scale
         for (uint e = t; e < vectors * BATCH; e += THREADS)
         {
             uint vi = e / BATCH, jj = e % BATCH;
             float s = 0.0f;
             if (jj >= vlo[vi] && jj < vhi[vi])
             {
-                float lane[8];
-                [ForceUnroll] for (uint l = 0; l < 8; l++) lane[l] = 0.0f;
-                for (uint pr = 0; pr < D2; pr += 4)
+                // D1: lane l of 32 sums its D/32 consecutive dimensions (words l * WPL ..) in order, then the tree
+                float lane[32];
+                [ForceUnroll]
+                for (uint l = 0; l < 32; l++)
                 {
+                    float a = 0.0f;
                     [ForceUnroll]
-                    for (uint u = 0; u < 4; u++)
+                    for (uint cc = 0; cc < D2 / 32; cc++)
                     {
-                        uint qw = qs[vi * D2 + pr + u], kw = kvs[jj * D2 + pr + u];
-                        lane[2 * u] = fma(attnLo(qw), attnLo(kw), lane[2 * u]);
-                        lane[2 * u + 1] = fma(attnHi(qw), attnHi(kw), lane[2 * u + 1]);
+                        uint c = l * (D2 / 32) + cc, qw = qs[vi * D2 + c], kw = kvs[jj * D2 + c];
+                        a = fma(attnLo(qw), attnLo(kw), a);
+                        a = fma(attnHi(qw), attnHi(kw), a);
                     }
+                    lane[l] = a;
                 }
-                s = p.scale * combineLanes(lane[0], lane[1], lane[2], lane[3], lane[4], lane[5], lane[6], lane[7]);
+                s = p.scale * decode2Tree32(lane);
             }
             ss[e] = s;
         }

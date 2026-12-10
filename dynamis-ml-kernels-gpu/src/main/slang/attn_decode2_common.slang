@@ -19,7 +19,6 @@ struct Decode2Params
     uint rowCount;
     uint partSize;    // S of that range
     uint partStride;  // partials per (row, query head): the pass's largest partition count
-    uint partShift;   // the size table: S = max(32, 2^(k - partShift)) (C2.4: 4)
 };
 
 // Row r's keys n (it attends keys 0 .. n - 1) and its first key under the window
@@ -27,10 +26,20 @@ uint decode2Keys(Decode2Params p, uint row) { return p.keys - p.queries + 1 + ro
 uint decode2WindowStart(Decode2Params p, uint n) { return p.window == 0 || n <= p.window ? 0u : n - p.window; }
 
 // C2.4's partition size: max(32, 2^(k - 4)) for n in [2^k, 2^(k+1))
-uint decode2PartSize(Decode2Params p, uint n)
+uint decode2PartSize(uint n)
 {
-    uint k = firstbithigh(n), shift = p.partShift;
-    return k >= 5 + shift ? 1u << (k - shift) : 32u;
+    uint k = firstbithigh(n);
+    return k >= 9 ? 1u << (k - 4) : 32u;
+}
+
+// D1's lane tree over 32 lane sums: strides 16, 8, 4, 2, 1, lane t taking lane t + w
+float decode2Tree32(float lane[32])
+{
+    [ForceUnroll] for (uint t = 0; t < 16; t++) lane[t] = lane[t] + lane[t + 16];
+    [ForceUnroll] for (uint t = 0; t < 8; t++) lane[t] = lane[t] + lane[t + 8];
+    [ForceUnroll] for (uint t = 0; t < 4; t++) lane[t] = lane[t] + lane[t + 4];
+    [ForceUnroll] for (uint t = 0; t < 2; t++) lane[t] = lane[t] + lane[t + 2];
+    return lane[0] + lane[1];
 }
 
 // Partials, FP32: (m, l) of partial i at 2 i, its accumulators at 2 * total + i * headDim, with
