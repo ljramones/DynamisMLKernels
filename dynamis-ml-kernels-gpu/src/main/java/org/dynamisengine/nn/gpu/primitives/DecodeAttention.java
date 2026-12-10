@@ -201,7 +201,8 @@ public final class DecodeAttention implements AutoCloseable {
      *   <li><b>Level 2</b> (32 groups): {@code M = max M_g}; {@code ms_g = exp(M_g - M)}; {@code S = T(fl(S_g ms_g))};
      *       {@code r = S == 0 ? 0 : fl(1 / S)}; {@code O = fl(T(fl(O_g ms_g)) r)}.
      * </ol>
-     * exp is the kit's software exp ({@code ReproducibleMath.exp}) with exp(-inf) = 0. All intermediates are FP32.
+     * exp is the kit's software exp ({@code ReproducibleMath.exp}), and exactly 0 below ln(FLT_MIN) (-87.33654), so no
+     * subnormal enters through exp; a row that attends nothing gives O = 0 (S = 0, r = 0). All intermediates are FP32.
      *
      * @param q the query, {@code headDim} FP16 values (a multiple of 64)
      * @param keys n, the row's key count (keys 0 .. n - 1)
@@ -210,7 +211,7 @@ public final class DecodeAttention implements AutoCloseable {
     public static float[] reference(short[] q, KeyValues kv, int keys, int windowStart, float scale) {
         int d = q.length;
         if (d % 64 != 0) throw new IllegalArgumentException("head dimension must be a multiple of 64: " + d);
-        if (windowStart < 0 || windowStart >= keys) throw new IllegalArgumentException("window start " + windowStart + " for " + keys + " keys");
+        if (windowStart < 0 || windowStart > keys) throw new IllegalArgumentException("window start " + windowStart + " for " + keys + " keys");
         float[] qf = new float[d];
         for (int i = 0; i < d; i++) qf[i] = Float.float16ToFloat(q[i]);
         int nsg = subStreams(keys), total = WORKGROUPS * nsg;
@@ -387,7 +388,10 @@ public final class DecodeAttention implements AutoCloseable {
     }
 
     /** The kit's software exp, with exp(-inf) = 0 exactly. */
-    static float exp(float x) { return x == Float.NEGATIVE_INFINITY ? 0f : ReproducibleMath.exp(x); }
+    static float exp(float x) { return x < EXP_FLOOR ? 0f : ReproducibleMath.exp(x); }
+
+    /** Below ln(FLT_MIN), exp is 0 exactly: no subnormal enters through exp (the cross-device denormal policy). */
+    static final float EXP_FLOOR = -87.33654f;
 
     /** A partition's online-softmax state: running max, weight sum and weighted values, in FP32. */
     static final class Partial {
