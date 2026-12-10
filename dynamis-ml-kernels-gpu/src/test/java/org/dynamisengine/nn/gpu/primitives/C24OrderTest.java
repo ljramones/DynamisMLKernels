@@ -26,7 +26,7 @@ class C24OrderTest {
         var r = new SplittableRandom(2404);
         for (int d : new int[] {64, 128, 256}) {
             for (int n : new int[] {1, 31, 32, 33, 100, 511, 1025, 2048, 2049, 3000, 4096, 4097, 6000}) {
-                for (int window : new int[] {0, n / 3, Math.max(0, n - 40)}) {
+                for (int window : new int[] {0, n / 3, Math.max(0, n - 40), n}) {
                     var kv = new RandomKeyValues(n, d, r.split());
                     short[] q = new short[d];
                     for (int i = 0; i < d; i++) q[i] = Float.floatToFloat16((float) (r.nextDouble() * 2 - 1));
@@ -41,90 +41,96 @@ class C24OrderTest {
     }
 
     /**
-     * Derived C2.4 again, structured differently: for each stream, its chunks are listed first and their keys walked one
-     * at a time (the dot's lane tree as an xor butterfly); the two-level merge is recursive, an empty element (null) an
-     * identity at both levels.
+     * C2.4 again, structured differently from {@link DecodeAttention#reference}: stream-major (each stream walks its own
+     * chunks), every tree as an xor butterfly over all lanes (the same pairs; IEEE addition is commutative), level 1 as an
+     * explicit table of merge pairs per NSG, and its own exp with the -70 floor.
      */
     static float[] second(short[] q, DecodeAttention.KeyValues kv, int n, int window, float scale) {
-        int d = q.length, nsg = DecodeAttention.subStreams(n), total = 32 * nsg, chunks = Math.ceilDiv(n, 32);
-        float[][] streamState = new float[total][];   // {m, l, acc..} or null when empty
-        for (int t = 0; t < total; t++) {
-            float m = Float.NEGATIVE_INFINITY, l = 0;
-            float[] acc = new float[d];
-            for (int c = t; c < chunks; c += total) {
-                int lo = Math.max(c * 32, window), hi = Math.min(c * 32 + 32, n);
-                if (lo >= hi) continue;
-                float[] scores = new float[hi - lo];
-                float best = Float.NEGATIVE_INFINITY;
-                for (int key = lo; key < hi; key++) {
-                    float[] lanes = new float[32];
-                    for (int i = 0; i < d; i++) lanes[i / (d / 32)] = Math.fma(Float.float16ToFloat(q[i]), Float.float16ToFloat(kv.key(key, i)), lanes[i / (d / 32)]);
-                    for (int w = 16; w > 0; w >>= 1) {
-                        float[] next = new float[32];
-                        for (int x = 0; x < 32; x++) next[x] = lanes[x] + lanes[x ^ w];
-                        lanes = next;
+        int d = q.length, nsg = DecodeAttention.subStreams(n), streams = 32 * nsg, chunks = Math.ceilDiv(n, 32);
+        float[] qf = new float[d];
+        for (int i = 0; i < d; i++) qf[i] = Float.float16ToFloat(q[i]);
+        float[] m = new float[streams], s = new float[streams];
+        float[][] o = new float[streams][d];
+        for (int t = 0; t < streams; t++) {
+            m[t] = -Float.MAX_VALUE / 2;
+            for (int c = t; c < chunks; c += streams) {
+                int base = c * 32;
+                boolean any = false;
+                float[] score = new float[32];
+                for (int j = 0; j < 32; j++) {
+                    int key = base + j;
+                    boolean on = key < n && key >= window;
+                    any |= on;
+                    score[j] = on ? Math.fma(dot(qf, kv, key), scale, 0f) : Float.NEGATIVE_INFINITY;
+                }
+                if (!any) continue;
+                float top = m[t];
+                for (float x : score) top = Math.max(top, x);
+                float ms = exp(m[t] - top);
+                float[] p = new float[32];
+                for (int j = 0; j < 32; j++) p[j] = exp(score[j] - top);
+                s[t] = s[t] * ms + butterfly(p, 32);
+                for (int x = 0; x < d; x++) {
+                    float even = 0f, odd = 0f;
+                    for (int j = 0; j < 32; j += 2) {
+                        even = Math.fma(base + j < n ? Float.float16ToFloat(kv.value(base + j, x)) : 0f, p[j], even);
+                        odd = Math.fma(base + j + 1 < n ? Float.float16ToFloat(kv.value(base + j + 1, x)) : 0f, p[j + 1], odd);
                     }
-                    scores[key - lo] = scale * lanes[0];
-                    best = Math.max(best, scores[key - lo]);
+                    o[t][x] = o[t][x] * ms + (even + odd);
                 }
-                float mNew = Math.max(m, best);
-                float alpha = m == Float.NEGATIVE_INFINITY ? 0f : ReproducibleMath.exp(m - mNew);
-                l *= alpha;
-                for (int i = 0; i < d; i++) acc[i] *= alpha;
-                for (int key = lo; key < hi; key++) {
-                    float w = ReproducibleMath.exp(scores[key - lo] - mNew);
-                    l += w;
-                    for (int i = 0; i < d; i++) acc[i] = Math.fma(w, Float.float16ToFloat(kv.value(key, i)), acc[i]);
-                }
-                m = mNew;
-            }
-            if (m != Float.NEGATIVE_INFINITY) {
-                float[] state = new float[d + 2];
-                state[0] = m; state[1] = l;
-                System.arraycopy(acc, 0, state, 2, d);
-                streamState[t] = state;
+                m[t] = top;
             }
         }
-        float[][] groups = new float[32][];
-        for (int g = 0; g < 32; g++) groups[g] = levelOf(java.util.Arrays.copyOfRange(streamState, g * nsg, (g + 1) * nsg), d);
-        float[] top = levelOf(groups, d);
-        float[] o = new float[d];
-        if (top == null) return o;
-        for (int i = 0; i < d; i++) o[i] = top[2 + i] / top[1];
-        return o;
-    }
-
-    /** One D4 level: max over the non-empty items, weights, then the recursive pairwise tree with null identities. */
-    static float[] levelOf(float[][] items, int d) {
-        float top = Float.NEGATIVE_INFINITY;
-        for (float[] item : items) if (item != null) top = Math.max(top, item[0]);
-        if (top == Float.NEGATIVE_INFINITY) return null;
-        float[][] terms = new float[items.length][];
-        for (int i = 0; i < items.length; i++) {
-            if (items[i] == null) continue;
-            float w = ReproducibleMath.exp(items[i][0] - top);
-            terms[i] = new float[d + 1];
-            terms[i][0] = items[i][1] * w;
-            for (int x = 0; x < d; x++) terms[i][1 + x] = items[i][2 + x] * w;
+        // level 1: the merge pairs of strides NSG/2 .. 1, listed per NSG
+        int[][] pairs = nsg == 1 ? new int[0][] : nsg == 2 ? new int[][] {{0, 1}} : new int[][] {{0, 2}, {1, 3}, {0, 1}};
+        float[] gm = new float[32], gs = new float[32];
+        float[][] go = new float[32][];
+        for (int g = 0; g < 32; g++) {
+            for (int[] pair : pairs) {
+                int a = g * nsg + pair[0], b = g * nsg + pair[1];
+                float mx = Math.max(m[a], m[b]), e0 = exp(m[a] - mx), e1 = exp(m[b] - mx);
+                s[a] = s[a] * e0 + s[b] * e1;
+                for (int x = 0; x < d; x++) o[a][x] = o[a][x] * e0 + o[b][x] * e1;
+                m[a] = mx;
+            }
+            gm[g] = m[g * nsg]; gs[g] = s[g * nsg]; go[g] = o[g * nsg];
         }
-        float[] sum = summed(terms, 0, terms.length);
-        float[] out = new float[d + 2];
-        out[0] = top; out[1] = sum[0];
-        System.arraycopy(sum, 1, out, 2, d);
+        // level 2
+        float top = gm[0];
+        for (float x : gm) top = Math.max(top, x);
+        float[] w = new float[32], lane = new float[32];
+        for (int g = 0; g < 32; g++) { w[g] = exp(gm[g] - top); lane[g] = gs[g] * w[g]; }
+        float total = butterfly(lane, 32), r = total == 0f ? 0f : 1f / total;
+        float[] out = new float[d];
+        for (int x = 0; x < d; x++) {
+            for (int g = 0; g < 32; g++) lane[g] = go[g][x] * w[g];
+            out[x] = butterfly(lane, 32) * r;
+        }
         return out;
     }
 
-    /** The round-based tree over terms[first .. first + count) (left subtree: the largest power of two below count); null is an identity. */
-    static float[] summed(float[][] terms, int first, int count) {
-        if (count == 1) return terms[first];
-        int left = Integer.highestOneBit(count - 1);
-        float[] a = summed(terms, first, left), b = summed(terms, first + left, count - left);
-        if (a == null) return b;
-        if (b == null) return a;
-        float[] s = new float[a.length];
-        for (int i = 0; i < a.length; i++) s[i] = a[i] + b[i];
-        return s;
+    /** The score's dot product: lane x of 16 over blocks i*16 + x, then a 16-lane xor butterfly. */
+    static float dot(float[] q, DecodeAttention.KeyValues kv, int key) {
+        float[] lane = new float[16];
+        for (int x = 0; x < 16; x++)
+            for (int b = x; b < q.length / 4; b += 16)
+                for (int e = 0; e < 4; e++) lane[x] = Math.fma(Float.float16ToFloat(kv.key(key, 4 * b + e)), q[4 * b + e], lane[x]);
+        return butterfly(lane, 16);
     }
+
+    /** An xor butterfly over the first `lanes` values (every lane ends with the tree's value); returns lane 0. */
+    static float butterfly(float[] values, int lanes) {
+        float[] v = java.util.Arrays.copyOf(values, lanes);
+        for (int w = lanes / 2; w > 0; w >>= 1) {
+            float[] next = new float[lanes];
+            for (int t = 0; t < lanes; t++) next[t] = v[t] + v[t ^ w];
+            v = next;
+        }
+        return v[0];
+    }
+
+    /** The attention exp: 0 below -70 (the denormal policy), else the kit's software exp. */
+    static float exp(float x) { return x < -70f ? 0f : ReproducibleMath.exp(x); }
 
     /** Keys and values uniform in [-1, 1] (some scaled up, so scores span a range), generated once. */
     static final class RandomKeyValues implements DecodeAttention.KeyValues {
