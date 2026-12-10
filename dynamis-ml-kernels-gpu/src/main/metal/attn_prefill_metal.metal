@@ -28,7 +28,8 @@
 // - Paging: K and V are the layer's pools [pages][kvHeads][pageSize][D]; each key block finds its page through the
 //   sequence's page table (one lookup per block).
 // - D5 amended (Larry, 2026-12-10): the precise exp2 (metal::precise::exp2) in place of fast::exp2.
-// - Q is held in registers whenever WN is 2 (head dimension 256), keeping threadgroup memory under 32 KB.
+// - Q is held in registers whenever WN is 2 (head dimension 256): threadgroup memory stays under 16 KB, so the kernel
+//   also runs under shader validation, which doubles threadgroup memory.
 // Compiled by DynamisGPU at run time with safe math, precise functions and fp contraction off.
 //
 // Conformance (C2.5 default): same-device repeatability, row invariance and the same-chunking contract (C2.6) bit for
@@ -1601,7 +1602,7 @@ template <
   constexpr short tgp_mem_0 = (BK + padK) * (BD);
   constexpr short tgp_mem_1 = BK * (BV + padV);
   constexpr short tgp_mem_s = tgp_mem_0 > tgp_mem_1 ? tgp_mem_0 : tgp_mem_1;
-  constexpr bool q_in_registers = (WN == 2);   // Phase 2a W3: Q in registers whenever WN is 2 (32 KB limit at D 256)
+  constexpr bool q_in_registers = (WN == 2);   // Phase 2a W3: Q in registers whenever WN is 2 (shader validation at D 256)
   constexpr short q_tgp_mem_s = q_in_registers ? 1 : BQ * (BD + padQ);
 
   threadgroup T Q_smem[q_tgp_mem_s];
