@@ -14,3 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: No home-directory paths in tracked files
         run: bash .github/scripts/check-no-home-paths.sh
+      - name: Third-party licence notices travel with the derived kernels
+        run: python3 tools/check_notices.py
+      - name: Hand-written Metal kernels match their source
+        run: python3 tools/build_metal_kernels.py --check

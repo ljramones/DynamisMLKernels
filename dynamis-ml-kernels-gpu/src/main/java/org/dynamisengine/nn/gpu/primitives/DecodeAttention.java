@@ -7,55 +7,41 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.dynamisengine.gpu.api.compute.Access;
+import org.dynamisengine.gpu.api.compute.Backend;
 import org.dynamisengine.gpu.api.compute.BufferDescriptor;
 import org.dynamisengine.gpu.api.compute.BufferUsage;
+import org.dynamisengine.gpu.api.compute.ComputeException;
 import org.dynamisengine.gpu.api.compute.Dimensions;
 import org.dynamisengine.gpu.api.compute.GpuBuffer;
 import org.dynamisengine.gpu.api.compute.GpuCapabilities;
 import org.dynamisengine.gpu.api.compute.GpuCommandEncoder;
 import org.dynamisengine.gpu.api.compute.GpuComputePipeline;
 import org.dynamisengine.gpu.api.compute.GpuDevice;
+import org.dynamisengine.gpu.api.compute.KernelLibrary;
 import org.dynamisengine.gpu.api.compute.Placement;
 import org.dynamisengine.gpu.api.compute.kit.ParameterLayout;
 import org.dynamisengine.vectrix.core.ReproducibleMath;
 
 /**
  * Decode attention for passes of 1–16 query rows: contract v2's C2.4 (Phase 2a W2). This class holds the contract's
- * definition, its CPU twin ({@link #reference}), which every device kernel must equal bit for bit when it computes
- * exponentials with the software exp.
+ * specification, its CPU twin {@link #reference}, which every device kernel equals bit for bit.
  * <p>
- * <b>The order, per query vector</b> (one query row of one query head) with {@code n} keys:
- * <ol>
- *   <li><b>Streams</b> (derived from llama.cpp's Metal decode kernel, Larry 2026-12-09). Keys fall in chunks of 32
- *       at absolute positions; chunk c goes to stream t = c mod (32 NSG(n)), group t / NSG, sub-stream t mod NSG, with
- *       NSG(n) in {1, 2, 4} by llama.cpp's rule on the row's own n ({@link #subStreams}). Each stream runs the online
- *       softmax over its chunks in key order.
- *   <li><b>Scores.</b> {@code s = fl(scale * dot(q, k))}. The dot product (D1): lane l of 32 runs an fma chain over
- *       its D/32 consecutive dimensions in order (FP16 products are exact in FP32); then a tree combines the lanes at
- *       strides 16, 8, 4, 2, 1, lane t taking lane t + w. The tree is defined by its pairings: an xor butterfly is the
- *       same order (each step adds the same two values; IEEE addition is commutative).
- *   <li><b>Online softmax within a stream,</b> one chunk (32 keys at an absolute multiple of 32) at a time, in key order,
- *       over the batch's keys inside the window [windowStart, n): {@code m' = max(m, max s)}; {@code a = exp(m - m')}
- *       (0 while the partition is empty, 1 when {@code m' = m}); {@code l = l a}, then {@code l = l + p} per key;
- *       {@code acc = acc a}, then {@code acc = fma(p, v, acc)} per key; with {@code p = exp(s - m')}. A batch with no
- *       key inside the window changes nothing.
- *   <li><b>Partials:</b> (m, l, acc) in FP32 per stream; a stream with no key attended is empty (m = -infinity).
- *   <li><b>Merge</b> (D4, two levels): within each group over its NSG streams, then across the 32 groups. Each
- *       level: {@code M} = the max of m over the non-empty items (exact in any order); {@code w = exp(m - M)} per
- *       non-empty item; l and each dimension of acc summed in the pairwise tree in rounds over the full index, terms
- *       {@code fl(l w)} and {@code fl(acc w)}, an empty item an identity (merging with it returns the other, no
- *       addition). {@code O = acc / l}; with nothing attended, O = 0.
- * </ol>
- * Exponentials are the kit's software exp ({@code ReproducibleMath.exp}) in the FIXED build and fast exact mode; in
- * default mode a device may use its own exp, deterministic on the same device and OS build.
+ * <b>The order</b> is derived from llama.cpp's Metal decode kernel ({@code kernel_flash_attn_ext_vec}, MIT, commit
+ * 1579b025) with every arithmetic site fixed; {@link #reference} states it. Exponentials are the kit's software exp in
+ * every mode (D5), so the result is the same on every device.
  * <p>
- * <b>The kernels</b> ({@link #encode}): a stream kernel with one group per (stream group, query head, row), a SIMD group
- * per stream; then the level-2 merge per (row, query head).
+ * <b>The kernels</b> ({@link #encode}): per NSG class of the pass's rows, a stream kernel with one group per
+ * (workgroup, query head, rows) and a SIMD group per stream; then the level-2 merge per (query head, row).
+ * <ul>
+ *   <li><b>Metal:</b> llama.cpp's kernels adapted to the contract ({@code src/main/metal/attn_decode_metal.metal}, MIT;
+ *       see THIRD-PARTY-NOTICES). A group takes one or two rows of one NSG class ({@link #rowsPerGroup}, llama.cpp's
+ *       tuned choice; the mapping is outside the contract).
+ *   <li><b>Elsewhere:</b> the Slang kernels {@code attn_decode3_*}, one row per group. They need 32-wide subgroups (a
+ *       portable variant is still to come), and their conformance also runs on Metal, so they cannot drift.
+ * </ul>
  */
 public final class DecodeAttention implements AutoCloseable {
-    /** Keys per online-softmax batch; also the smallest partition. */
-    public static final int BATCH = 32;
-    /** Derived C2.4 (Larry, 2026-12-09): keys per chunk, and the groups of streams. */
+    /** C2.4 (Larry, 2026-12-09): keys per chunk, and the groups of streams (workgroups). */
     public static final int CHUNK = 32, GROUPS = 32;
 
     /** NSG(n), llama.cpp's rule on the row's own n: 1, doubled while 2 * 32 * NSG * 32 < n, at most 4. */
@@ -68,94 +54,226 @@ public final class DecodeAttention implements AutoCloseable {
     /** The row's streams: 32 * NSG(n); chunk c goes to stream c mod streams, group t / NSG, sub-stream t mod NSG. */
     public static int streams(int keys) { return GROUPS * subStreams(keys); }
 
+    /** The implementations: llama.cpp's kernels adapted to C2.4 (Metal), or the Slang kernels (32-wide subgroups). */
+    enum Kernels { METAL, SLANG }
+
+    /** Test override of the implementation ({@code dynamismlkernels.attention.kernels}: metal or slang); null: by backend. */
+    static volatile Kernels kernelsOverride = parse(System.getProperty("dynamismlkernels.attention.kernels"));
+    /** Test override of the Metal kernels' rows per group ({@code dynamismlkernels.attention.rowsPerGroup}: 1 or 2); 0: the table. */
+    static volatile int rowsOverride = Integer.getInteger("dynamismlkernels.attention.rowsPerGroup", 0);
+
+    private static Kernels parse(String name) {
+        return name == null ? null : Kernels.valueOf(name.toUpperCase(java.util.Locale.ROOT));
+    }
+
+    /** The Metal implementation's kernels (tools/build_metal_kernels.py). */
+    static final KernelLibrary METAL_KERNELS = KernelLibrary.load(DecodeAttention.class, "kernels-metal", "kernels.properties",
+            "dynamisgpu.primitives.", PrimitiveReplayBounds::forKernel);
+
     private static final List<Access> ATTEND = List.of(Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ);
     private static final List<Access> MERGE = List.of(Access.READ, Access.WRITE);
+    private static final Set<String> SUBGROUPS = Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC);
 
     private final GpuDevice device;
-    private final boolean softwareExp;
-    private final boolean simdFits;
+    private final Kernels kernels;
+    private final boolean supported;
     private final Map<String, GpuComputePipeline> pipelines = new HashMap<>();
     private boolean closed;
 
-    private DecodeAttention(GpuDevice device, boolean softwareExp) {
+    private DecodeAttention(GpuDevice device) {
         this.device = device;
-        this.softwareExp = softwareExp;
+        boolean metal = device.adapter().backend() == Backend.METAL;
+        var override = kernelsOverride;
+        this.kernels = override != null ? override : metal ? Kernels.METAL : Kernels.SLANG;
         var caps = device.capabilities();
-        this.simdFits = caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32
-                && caps.shaderFeatures().containsAll(Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC))
-                && caps.dataTypes().contains(GpuCapabilities.FP16)
-                && caps.maxGroupThreads() >= 288 && caps.maxGroupSize().x() >= 288;
+        boolean simd32 = caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32
+                && caps.shaderFeatures().containsAll(SUBGROUPS) && caps.dataTypes().contains(GpuCapabilities.FP16);
+        this.supported = kernels == Kernels.METAL
+                ? metal && simd32 && caps.maxGroupThreads() >= 1024 && caps.maxGroupSize().x() >= 1024
+                : simd32 && caps.maxGroupThreads() >= 288 && caps.maxGroupSize().x() >= 288;
     }
 
-    /**
-     * Decode attention on {@code device}, FP16 output. {@code softwareExp}: the kit's software exp (the FIXED build and
-     * fast exact mode; bit-identical to {@link #reference}), else the device exp. Needs 32-wide subgroups with shuffle and
-     * arithmetic (a portable variant is still to come).
-     */
-    public static DecodeAttention create(GpuDevice device, boolean softwareExp) {
-        return new DecodeAttention(java.util.Objects.requireNonNull(device, "device"), softwareExp);
+    /** Decode attention on {@code device}, FP16 output, with the software exp (bit-identical to {@link #reference}). */
+    public static DecodeAttention create(GpuDevice device) {
+        return new DecodeAttention(java.util.Objects.requireNonNull(device, "device"));
     }
 
-    /** Whether this device runs these kernels (32-wide subgroups with shuffle and arithmetic). */
-    public boolean supported() { return simdFits; }
+    /** Whether this device runs the kernels: Metal, or 32-wide subgroups with shuffle and arithmetic for the Slang ones. */
+    public boolean supported() { return supported; }
+
+    /** The implementation in use. */
+    Kernels kernels() { return kernels; }
 
     /**
      * Records C2.4 for a pass of {@code queries} rows (1 to 16) of {@code sequence}, whose {@code tokens()} keys include
-     * the pass: row r attends keys 0 .. tokens - queries + r. Q and O are {@code [heads][queries][headDim]} FP16.
-     * The stream kernel runs once per NSG class of the pass's rows (at most two), then the level-2 merge.
+     * the pass: row r attends keys 0 .. tokens - queries + r. Q and O are {@code [heads][queries][headDim]} FP16. The
+     * cache's pages hold a multiple of 32 keys.
      *
      * @param window 0, or each row attends only its last {@code window} keys
      */
     public GpuCommandEncoder encode(GpuCommandEncoder encoder, GpuBuffer q, PagedKvCache cache, int layer, PagedKvCache.Sequence sequence,
             GpuBuffer o, int heads, int queries, int window, float scale) {
         if (closed) throw new IllegalStateException("closed");
-        if (!simdFits) throw new org.dynamisengine.gpu.api.compute.ComputeException(org.dynamisengine.gpu.api.compute.ComputeException.Code.UNSUPPORTED,
-                "C2.4 decode attention needs 32-wide subgroups with shuffle and arithmetic");
+        if (!supported) throw new ComputeException(ComputeException.Code.UNSUPPORTED,
+                "C2.4 decode attention needs Metal, or 32-wide subgroups with shuffle and arithmetic");
         var c = cache.config();
         int kvHeads = c.kvHeads(), d = c.headDim(), keys = sequence.tokens();
         if (d != 64 && d != 128 && d != 256) throw new IllegalArgumentException("head dimension must be 64, 128 or 256: " + d);
         if (heads % kvHeads != 0) throw new IllegalArgumentException("heads " + heads + " for " + kvHeads + " KV heads");
         if (queries < 1 || queries > 16 || keys < queries) throw new IllegalArgumentException(queries + " rows over " + keys + " keys");
         if (window < 0) throw new IllegalArgumentException("window " + window);
-        long partialWords = (long) queries * heads * GROUPS * (d + 2);
-        var block = ParameterLayout.of(GemmF16.KERNELS, "attn_decode3_" + d + "_1");
-        try (var table = cache.table(sequence);
-             var partials = device.allocate(new BufferDescriptor(4 * partialWords, EnumSet.of(BufferUsage.STORAGE), Placement.PRIVATE)
-                     .withLabel("attention-v2-partials"))) {
-            for (int first = 0; first < queries; ) {
-                int nsg = subStreams(keys - queries + 1 + first), last = first;
-                while (last + 1 < queries && subStreams(keys - queries + 2 + last) == nsg) last++;
-                encoder.dispatch(stream(d, nsg), Map.of(0, q, 1, cache.keys(layer), 2, cache.values(layer), 3, partials, 4, table),
-                        params(block, heads, kvHeads, queries, keys, d, scale, c.pageSize(), window, first),
-                        new Dimensions(GROUPS, heads, last - first + 1), "attention.decode.v2");
-                first = last + 1;
+        if (c.pageSize() % CHUNK != 0) throw new IllegalArgumentException("page size must be a multiple of " + CHUNK + ": " + c.pageSize());
+        try (var partials = device.allocate(new BufferDescriptor(partialsBytes(heads, queries, d), EnumSet.of(BufferUsage.STORAGE), Placement.PRIVATE)
+                .withLabel("attention-v2-partials"))) {
+            return encode(encoder, q, cache, layer, sequence, o, heads, queries, window, scale, partials);
+        }
+    }
+
+    /** The FP32 partials scratch a pass needs: {@code queries * heads * 32 * (headDim + 2)} floats. */
+    public static long partialsBytes(int heads, int queries, int headDim) {
+        return 4L * queries * heads * GROUPS * (headDim + 2);
+    }
+
+    /**
+     * As {@link #encode(GpuCommandEncoder, GpuBuffer, PagedKvCache, int, PagedKvCache.Sequence, GpuBuffer, int, int, int, float)},
+     * with the caller's partials scratch of at least {@link #partialsBytes} bytes, which may be reused across passes.
+     */
+    public GpuCommandEncoder encode(GpuCommandEncoder encoder, GpuBuffer q, PagedKvCache cache, int layer, PagedKvCache.Sequence sequence,
+            GpuBuffer o, int heads, int queries, int window, float scale, GpuBuffer partials) {
+        if (closed) throw new IllegalStateException("closed");
+        if (!supported) throw new ComputeException(ComputeException.Code.UNSUPPORTED,
+                "C2.4 decode attention needs Metal, or 32-wide subgroups with shuffle and arithmetic");
+        var c = cache.config();
+        int kvHeads = c.kvHeads(), d = c.headDim(), keys = sequence.tokens();
+        if (d != 64 && d != 128 && d != 256) throw new IllegalArgumentException("head dimension must be 64, 128 or 256: " + d);
+        if (heads % kvHeads != 0) throw new IllegalArgumentException("heads " + heads + " for " + kvHeads + " KV heads");
+        if (queries < 1 || queries > 16 || keys < queries) throw new IllegalArgumentException(queries + " rows over " + keys + " keys");
+        if (window < 0) throw new IllegalArgumentException("window " + window);
+        if (c.pageSize() % CHUNK != 0) throw new IllegalArgumentException("page size must be a multiple of " + CHUNK + ": " + c.pageSize());
+        if (partials.descriptor().bytes() < partialsBytes(heads, queries, d))
+            throw new IllegalArgumentException("partials scratch " + partials.descriptor().bytes() + " bytes, needs " + partialsBytes(heads, queries, d));
+        var stores = Map.of(0, q, 1, cache.keys(layer), 2, cache.values(layer));
+        try (var table = cache.table(sequence)) {
+            var buffers = new HashMap<Integer, GpuBuffer>(stores);
+            buffers.put(3, partials);
+            buffers.put(4, table);
+            if (kernels == Kernels.METAL) {
+                var block = ParameterLayout.of(METAL_KERNELS, "attn_decode_metal_" + d + "_1_1");
+                for (var s : plan(keys, queries, window, rowsPerGroup(d, keys, queries))) {
+                    encoder.dispatch(metalStream(d, s.nsg(), s.rowsPerGroup()), buffers,
+                            metalParams(block, heads, kvHeads, queries, keys, scale, c.pageSize(), window, s.first()),
+                            new Dimensions(s.groups(), heads, GROUPS), "attention.decode.v2");
+                }
+                encoder.dispatch(metalReduce(d), Map.of(0, partials, 1, o),
+                        metalParams(ParameterLayout.of(METAL_KERNELS, "attn_decode_metal_reduce_" + d), heads, kvHeads, queries, keys, scale,
+                                c.pageSize(), window, 0),
+                        new Dimensions(heads, queries, 1), "attention.combine.v2");
+            } else {
+                var block = ParameterLayout.of(GemmF16.KERNELS, "attn_decode3_" + d + "_1");
+                for (var s : plan(keys, queries, window, 1)) {
+                    encoder.dispatch(slangStream(d, s.nsg()), buffers,
+                            slangParams(block, heads, kvHeads, queries, keys, d, scale, c.pageSize(), window, s.first()),
+                            new Dimensions(GROUPS, heads, s.groups()), "attention.decode.v2");
+                }
+                encoder.dispatch(slangMerge(d), Map.of(0, partials, 1, o),
+                        slangParams(ParameterLayout.of(GemmF16.KERNELS, "attn_decode3_merge_" + d), heads, kvHeads, queries, keys, d, scale,
+                                c.pageSize(), window, 0),
+                        new Dimensions(queries, heads, 1), "attention.combine.v2");
             }
-            encoder.dispatch(merge(d), Map.of(0, partials, 1, o),
-                    params(ParameterLayout.of(GemmF16.KERNELS, "attn_decode3_merge_" + d), heads, kvHeads, queries, keys, d, scale, c.pageSize(), window, 0),
-                    new Dimensions(queries, heads, 1), "attention.combine.v2");
         }
         return encoder;
     }
 
-    private static byte[] params(ParameterLayout layout, int heads, int kvHeads, int queries, int keys, int d, float scale, int pageSize,
+    /** One stream dispatch: {@code groups} groups of {@code rowsPerGroup} consecutive rows from {@code first}, all of one NSG class. */
+    record Dispatch(int nsg, int rowsPerGroup, int first, int groups) {}
+
+    /**
+     * The stream dispatches of a pass. With {@code rowsPerGroup} 2, row r shares a group with row r + 1 when both attend
+     * exactly the same chunks ({@link #sameChunks}), pairing greedily from the first row; other rows run one per group.
+     * Rows of different NSG classes never share a group (their stream layouts differ), and the two-row Metal kernel
+     * relies on the rest: a chunk holds attended keys for both rows or for neither, so it needs no per-row chunk test.
+     * A pass of at most 16 rows crosses at most one boundary of each kind (NSG, last chunk, window-start chunk).
+     * Consecutive groups of one size and class form one dispatch.
+     */
+    static List<Dispatch> plan(int keys, int queries, int window, int rowsPerGroup) {
+        List<Dispatch> out = new ArrayList<>();
+        for (int r = 0; r < queries; ) {
+            int n = keys - queries + 1 + r, nsg = subStreams(n);
+            int size = rowsPerGroup == 2 && r + 1 < queries && sameChunks(n, n + 1, window) ? 2 : 1;
+            var last = out.isEmpty() ? null : out.getLast();
+            if (last != null && last.nsg() == nsg && last.rowsPerGroup() == size && last.first() + last.groups() * size == r)
+                out.set(out.size() - 1, new Dispatch(nsg, size, last.first(), last.groups() + 1));
+            else out.add(new Dispatch(nsg, size, r, 1));
+            r += size;
+        }
+        return out;
+    }
+
+    /** Whether rows of n and m keys under {@code window} have the same NSG and attend the same 32-key chunks. */
+    static boolean sameChunks(int n, int m, int window) {
+        return subStreams(n) == subStreams(m) && (n - 1) / CHUNK == (m - 1) / CHUNK
+                && windowStart(n, window) / CHUNK == windowStart(m, window) / CHUNK;
+    }
+
+    /** The first key a row of n keys attends: 0, or n - window under a window shorter than n. */
+    static int windowStart(int n, int window) { return window == 0 || n <= window ? 0 : n - window; }
+
+    /**
+     * Rows per group of the Metal kernels: llama.cpp's tuned choice (ggml-metal-tuning, Apple family 9: M3 Pro/Max, M4;
+     * FP16 K/V), by the pass's key count (buckets 1K, 4K, 16K) and row count (2, 3, 4, 5+). One row below 1,024 keys and
+     * for single-row passes. A mapping outside the contract: every choice gives the same bits.
+     */
+    static int rowsPerGroup(int d, int keys, int rows) {
+        int forced = rowsOverride;
+        if (forced != 0) {
+            if (forced != 1 && forced != 2) throw new IllegalStateException("dynamismlkernels.attention.rowsPerGroup must be 1 or 2: " + forced);
+            return forced;
+        }
+        if (rows < 2 || keys < 1024) return 1;
+        int kb = keys < 4096 ? 1 : keys < 16384 ? 2 : 3, rb = Math.min(rows, 5) - 1;   // rb: 1 .. 4 for 2, 3, 4, 5+ rows
+        boolean one = switch (d) {
+            case 64 -> rb == 2 && kb <= 2;
+            case 128 -> kb == 1 && rb != 3 || kb == 2 && (rb == 2 || rb == 4);
+            default -> kb == 1 && (rb == 2 || rb == 4);
+        };
+        return one ? 1 : 2;
+    }
+
+    private static byte[] metalParams(ParameterLayout layout, int heads, int kvHeads, int queries, int keys, float scale, int pageSize,
+            int window, int rowFirst) {
+        return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys)
+                .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).bytes();
+    }
+
+    private static byte[] slangParams(ParameterLayout layout, int heads, int kvHeads, int queries, int keys, int d, float scale, int pageSize,
             int window, int rowFirst) {
         return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys).u32("headDim", d)
                 .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).u32("rowCount", 0)
                 .u32("partSize", 0).u32("partStride", 0).u32("partShift", 0).bytes();
     }
 
-    GpuComputePipeline stream(int d, int nsg) {
-        String name = "attn_decode3_" + d + "_" + nsg;
-        return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
-                Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
-                Map.of("REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
+    GpuComputePipeline metalStream(int d, int nsg, int rows) {
+        String name = "attn_decode_metal_" + d + "_" + nsg + "_" + rows;
+        return pipelines.computeIfAbsent(name, key -> device.pipeline(METAL_KERNELS.pipeline(name, ATTEND,
+                Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), SUBGROUPS)));
     }
 
-    GpuComputePipeline merge(int d) {
+    GpuComputePipeline metalReduce(int d) {
+        String name = "attn_decode_metal_reduce_" + d;
+        return pipelines.computeIfAbsent(name, key -> device.pipeline(METAL_KERNELS.pipeline(name, MERGE,
+                Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), SUBGROUPS)));
+    }
+
+    GpuComputePipeline slangStream(int d, int nsg) {
+        String name = "attn_decode3_" + d + "_" + nsg;
+        return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
+                Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), SUBGROUPS, Map.of("REPRODUCIBLE_MATH", 1))));
+    }
+
+    GpuComputePipeline slangMerge(int d) {
         String name = "attn_decode3_merge_" + d;
         return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, MERGE,
-                Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
-                Map.of("REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
+                Set.of(GpuCapabilities.FP32), SUBGROUPS, Map.of("REPRODUCIBLE_MATH", 1))));
     }
 
     @Override public void close() {
@@ -300,95 +418,6 @@ public final class DecodeAttention implements AutoCloseable {
         return v[0];
     }
 
-    /**
-     * One level of D4 over the full index: M = the max over the non-empty items; each non-empty item's terms
-     * fl(l w), fl(acc w) with w = exp(m - M); summed in the pairwise tree in rounds, where an empty item is an identity
-     * (merging with it returns the other unchanged, no addition). The result has m = M (empty when every item is).
-     */
-    static Partial level(Partial[] items, int d) {
-        float top = Float.NEGATIVE_INFINITY;
-        for (var item : items) top = Math.max(top, item.m);
-        var out = Partial.empty(d);
-        if (top == Float.NEGATIVE_INFINITY) return out;
-        float[][] terms = new float[items.length][];   // null: empty (an identity)
-        for (int i = 0; i < items.length; i++) {
-            if (items[i].m == Float.NEGATIVE_INFINITY) continue;
-            float w = exp(items[i].m - top);
-            float[] term = new float[d + 1];
-            term[d] = items[i].l * w;
-            for (int x = 0; x < d; x++) term[x] = items[i].acc[x] * w;
-            terms[i] = term;
-        }
-        int count = terms.length;
-        while (count > 1) {
-            int next = 0;
-            for (int i = 0; i < count; i += 2) {
-                float[] a = terms[i], b = i + 1 < count ? terms[i + 1] : null;
-                if (a == null) terms[next++] = b;
-                else if (b == null) terms[next++] = a;
-                else {
-                    float[] sum = new float[d + 1];
-                    for (int x = 0; x <= d; x++) sum[x] = a[x] + b[x];
-                    terms[next++] = sum;
-                }
-            }
-            count = next;
-        }
-        out.m = top;
-        out.l = terms[0][d];
-        System.arraycopy(terms[0], 0, out.acc, 0, d);
-        return out;
-    }
-
-    /** One chunk's keys [from, to) into a stream's online-softmax state (D2: one batch, keys inside the window). */
-    static void update(Partial part, float[] q, KeyValues kv, int from, int to, int windowStart, float scale) {
-        var next = partition(q, kv, from, to, windowStart, scale, part);
-        part.m = next.m;
-        part.l = next.l;
-        System.arraycopy(next.acc, 0, part.acc, 0, part.acc.length);
-    }
-
-    /** One partition's partial over keys [start, end), attending those at or after {@code windowStart}. */
-    static Partial partition(float[] q, KeyValues kv, int start, int end, int windowStart, float scale) {
-        return partition(q, kv, start, end, windowStart, scale, Partial.empty(q.length));
-    }
-
-    /** Continues {@code part}'s state over keys [start, end) in 32-key batches (returns it). */
-    static Partial partition(float[] q, KeyValues kv, int start, int end, int windowStart, float scale, Partial part) {
-        int d = q.length;
-        float[] s = new float[BATCH];
-        for (int b = start; b < end; b += BATCH) {
-            int from = Math.max(b, windowStart), to = Math.min(b + BATCH, end);
-            if (from >= to) continue;   // no key of this batch inside the window
-            float max = Float.NEGATIVE_INFINITY;
-            for (int j = from; j < to; j++) {
-                s[j - b] = scale * dot(q, kv, j);
-                max = Math.max(max, s[j - b]);
-            }
-            float m = Math.max(part.m, max);
-            float a = part.m == Float.NEGATIVE_INFINITY ? 0f : exp(part.m - m);
-            part.l = part.l * a;
-            for (int i = 0; i < d; i++) part.acc[i] = part.acc[i] * a;
-            for (int j = from; j < to; j++) {
-                float p = exp(s[j - b] - m);
-                part.l = part.l + p;
-                for (int i = 0; i < d; i++) part.acc[i] = Math.fma(p, Float.float16ToFloat(kv.value(j, i)), part.acc[i]);
-            }
-            part.m = m;
-        }
-        return part;
-    }
-
-    /** dot(q, k_j): 32 lanes, each an fma chain over its D/32 consecutive dimensions, then the tree at strides 16 .. 1. */
-    static float dot(float[] q, KeyValues kv, int j) {
-        float[] lane = new float[32];
-        int per = q.length / 32;
-        for (int l = 0; l < 32; l++)
-            for (int i = l * per; i < (l + 1) * per; i++) lane[l] = Math.fma(q[i], Float.float16ToFloat(kv.key(j, i)), lane[l]);
-        for (int w = 16; w > 0; w /= 2) for (int t = 0; t < w; t++) lane[t] = lane[t] + lane[t + w];
-        return lane[0];
-    }
-
     /** The kit's software exp, with exp(-inf) = 0 exactly. */
     static float exp(float x) { return x < EXP_FLOOR ? 0f : ReproducibleMath.exp(x); }
 
@@ -400,12 +429,4 @@ public final class DecodeAttention implements AutoCloseable {
      * range.
      */
     static final float EXP_FLOOR = -70.0f;
-
-    /** A partition's online-softmax state: running max, weight sum and weighted values, in FP32. */
-    static final class Partial {
-        float m = Float.NEGATIVE_INFINITY, l;
-        final float[] acc;
-        private Partial(int d) { acc = new float[d]; }
-        static Partial empty(int d) { return new Partial(d); }
-    }
 }

@@ -13,10 +13,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 /**
- * Phase 2a W2 speed probe (opt-in): GPU time per call of C2.4 decode attention against today's paths, Llama 3.1 8B's
- * shape (32 query heads, 8 KV heads, D = 128, 64-token pages), at 4K and 32K keys and 1, 4 and 16 rows. Each sample
- * records 32 calls (a decode step's layers) in one profiled encoder, so the GPU stays busy; the probe reports the
- * median over samples of the summed attention dispatch times per call.
+ * Phase 2a W2 speed probe (opt-in): C2.4 decode attention against today's paths and the spec fork's timings, Llama 3.1
+ * 8B's shape (32 query heads, 8 KV heads, D = 128, 64-token pages), at 4K and 32K keys and 1, 4, 8 and 16 rows. The
+ * figures are wall clock per call (llama.cpp's method: 64 calls in one unprofiled submission, median), with the Metal
+ * implementation's profiled per-kernel split.
  * Run: {@code -Dcompute.metal.required=true -Dphase2a.attentionSpeed=true -Dtest=DecodeAttentionSpeedProbe}.
  */
 @EnabledIfSystemProperty(named = "compute.metal.required", matches = "true")
@@ -26,37 +26,120 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
 
     static final int REPEATS = 9, CALLS = 32;
 
+    /** The spec fork's safe-math timings (us per layer, test-backend-ops), the Metal implementation's targets. */
+    static final java.util.Map<Integer, double[]> FORK = java.util.Map.of(4096, new double[] {36.1, 89.0, 205.0, 392.6},
+            32768, new double[] {285.6, 533.6, 1050.0, 2064.0});
+
     @Test void speed() {
         var r = new SplittableRandom(2410);
-        var report = new StringBuilder("keys rows | today us (path) | v2 us | v2/today\n");
+        var report = new StringBuilder("steady = back to back, >= 0.3 s of GPU work, mean per call (test-backend-ops' method); wall = 64 calls per submission\n"
+                + "keys rows | today steady | metal steady | metal wall, new partials / reused (profiled: stream + reduce) | slang steady | spec fork | metal steady/fork\n");
+        int[] rowCounts = {1, 4, 8, 16};
         for (int keys : new int[] {4096, 32768}) {
             try (var f = fill(8, 128, keys, r.split()); var today = AttentionF16.create(device, Precision.FP16);
-                 var v2 = DecodeAttention.create(device, false)) {
-                for (int rows : new int[] {1, 4, 8, 16}) {
+                 var scratch = buffer(DecodeAttention.partialsBytes(32, 16, 128))) {
+                for (int i = 0; i < rowCounts.length; i++) {
+                    int rows = rowCounts[i];
                     var q = queries(32, rows, 128, r.split());
                     var qb = java.nio.ByteBuffer.allocate(2 * 32 * rows * 128).order(java.nio.ByteOrder.LITTLE_ENDIAN);
                     for (short[][] h : q) for (short[] row : h) for (short x : row) qb.putShort(x);
                     try (var gq = buffer(qb.capacity()); var go = buffer(qb.capacity())) {
                         try (var e = device.encoder()) { e.upload(gq, qb.array()); try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); } }
                         var shape = new AttentionF16.Shape(32, rows, keys, 128, (float) (1 / Math.sqrt(128)), true, 8, keys);
-                        String[] todayPath = new String[1];
-                        double t0 = median(e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape), todayPath);
-                        String[] v2Path = new String[1];
-                        double t2 = median(e -> v2.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, (float) (1 / Math.sqrt(128))), v2Path);
-                        report.append(String.format(Locale.ROOT, "%5d %4d | %8.1f (%s) | %8.1f (%s) | %.2f%n", keys, rows, t0, todayPath[0], t2, v2Path[0], t2 / t0));
-                        double w0 = wall(e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape));
-                        double w2 = wall(e -> v2.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, (float) (1 / Math.sqrt(128))));
-                        double ws;
-                        try (var exact = DecodeAttention.create(device, true)) {
-                            ws = wall(e -> exact.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, (float) (1 / Math.sqrt(128))));
+                        float scale = (float) (1 / Math.sqrt(128));
+                        if (keys == 4096 && rows == 1) {   // the first cell: let the GPU clocks settle first
+                            for (int warm = 0; warm < 5; warm++) {
+                                wall(e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape));
+                                with(DecodeAttention.Kernels.METAL, a -> wall(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch)));
+                            }
                         }
-                        report.append(String.format(Locale.ROOT, "      wall clock: today %8.1f | v2 device exp %8.1f | v2 software exp %8.1f (software/device %.3f)%n",
-                                w0, w2, ws, ws / w2));
+                        double w0 = wall(e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape));
+                        String[] path = new String[1];
+                        double wm = with(DecodeAttention.Kernels.METAL, a -> wall(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale)));
+                        double wr = with(DecodeAttention.Kernels.METAL, a -> wall(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch)));
+                        with(DecodeAttention.Kernels.METAL, a -> median(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch), path));
+                        double ws = with(DecodeAttention.Kernels.SLANG, a -> wall(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale)));
+                        double fork = FORK.get(keys)[i];
+                        double s0 = steady(e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape), w0);
+                        double sm = with(DecodeAttention.Kernels.METAL, a -> steady(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch), wr));
+                        double ss = with(DecodeAttention.Kernels.SLANG, a -> steady(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch), ws));
+                        report.append(String.format(Locale.ROOT, "%5d %4d | %7.1f | %7.1f | %7.1f / %7.1f (%s) | %7.1f | %7.1f | %.3f%n",
+                                keys, rows, s0, sm, wm, wr, path[0], ss, fork, sm / fork));
                     }
                 }
             }
         }
         System.out.println(report);
+    }
+
+    /**
+     * The Metal implementation alone, steady state (test-backend-ops' method), for the cells in
+     * {@code -Dphase2a.attentionCells=keys:rows,...} (default: 4096:1,4096:4,32768:1,32768:16). For bisecting adaptations.
+     */
+    @Test void metalSteady() {
+        var r = new SplittableRandom(2410);
+        var report = new StringBuilder("METAL-STEADY");
+        String cells = System.getProperty("phase2a.attentionCells", "4096:1,4096:4,32768:1,32768:16");
+        float scale = (float) (1 / Math.sqrt(128));
+        boolean warmed = false;
+        for (String cell : cells.split(",")) {
+            int keys = Integer.parseInt(cell.split(":")[0]), rows = Integer.parseInt(cell.split(":")[1]);
+            try (var f = fill(8, 128, keys, r.split()); var scratch = buffer(DecodeAttention.partialsBytes(32, 16, 128))) {
+                var q = queries(32, rows, 128, r.split());
+                var qb = java.nio.ByteBuffer.allocate(2 * 32 * rows * 128).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                for (short[][] h : q) for (short[] row : h) for (short x : row) qb.putShort(x);
+                try (var gq = buffer(qb.capacity()); var go = buffer(qb.capacity())) {
+                    try (var e = device.encoder()) { e.upload(gq, qb.array()); try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); } }
+                    double t = with(DecodeAttention.Kernels.METAL, a -> {
+                        double estimate = wall(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch));
+                        return steady(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch), estimate);
+                    });
+                    if (!warmed) {   // the first cell again, after the GPU clocks settle
+                        warmed = true;
+                        t = with(DecodeAttention.Kernels.METAL, a -> steady(e -> a.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale, scratch), 40));
+                    }
+                    report.append(String.format(Locale.ROOT, " %d:%d=%.1f", keys, rows, t));
+                }
+            }
+        }
+        System.out.println(report);
+    }
+
+    /** body on a DecodeAttention with the given implementation. */
+    double with(DecodeAttention.Kernels kernels, java.util.function.ToDoubleFunction<DecodeAttention> body) {
+        var k0 = DecodeAttention.kernelsOverride;
+        DecodeAttention.kernelsOverride = kernels;
+        try (var a = DecodeAttention.create(device)) {
+            return body.applyAsDouble(a);
+        } finally {
+            DecodeAttention.kernelsOverride = k0;
+        }
+    }
+
+    /**
+     * Throughput per call as test-backend-ops measures it: encoders of 64 calls submitted back to back (no idle gap), at
+     * least 0.3 s of GPU work, the mean per call; the median of 3 such runs. {@code estimateUs} sizes the run.
+     */
+    double steady(Consumer<GpuCommandEncoder> call, double estimateUs) {
+        int perEncoder = 64, encoders = (int) Math.max(4, Math.ceil(0.3e6 / (estimateUs * perEncoder)));
+        List<Double> runs = new ArrayList<>();
+        for (int rep = 0; rep < 3; rep++) {
+            List<GpuCommandEncoder> recorded = new ArrayList<>();
+            for (int i = 0; i < encoders; i++) {
+                var e = device.encoder();
+                for (int c = 0; c < perEncoder; c++) call.accept(e);
+                recorded.add(e);
+            }
+            var submissions = new ArrayList<org.dynamisengine.gpu.api.compute.GpuSubmission>();
+            long t = System.nanoTime();
+            for (var e : recorded) submissions.add(device.queue().submit(e));
+            for (var s : submissions) assertTrue(s.await(WAIT));
+            runs.add((System.nanoTime() - t) / 1e3 / ((double) encoders * perEncoder));
+            for (var s : submissions) s.close();
+            for (var e : recorded) e.close();
+        }
+        runs.sort(null);
+        return runs.get(1);
     }
 
     /** Wall clock per call: 64 calls back to back in one unprofiled submission, median of 7 (after 2 warm-ups). */

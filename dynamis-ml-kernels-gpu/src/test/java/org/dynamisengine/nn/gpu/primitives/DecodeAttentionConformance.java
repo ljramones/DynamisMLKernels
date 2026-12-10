@@ -6,7 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.SplittableRandom;
 import org.dynamisengine.gpu.api.compute.BufferDescriptor;
 import org.dynamisengine.gpu.api.compute.BufferUsage;
@@ -19,9 +21,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Contract v2 C2.4 on a device (Phase 2a W2): the decode kernels equal {@link DecodeAttention#reference} bit for bit
- * with the software exp, and every row is independent of the pass it is in (also with the device exp): a row inside a
- * 1–16-row pass equals the same row computed alone, including passes that straddle a key-count range boundary.
+ * Contract v2 C2.4 on a device (Phase 2a W2): the decode kernels equal {@link DecodeAttention#reference} bit for bit,
+ * and every row is independent of the pass it is in: a row inside a 1–16-row pass equals the same row computed alone,
+ * including passes whose rows straddle an NSG threshold. Every test runs in every implementation and mapping the
+ * device has ({@link #mappings}): on Metal the adapted llama.cpp kernels with one, two and the table's rows per group,
+ * and the Slang kernels; elsewhere the Slang kernels.
  */
 abstract class DecodeAttentionConformance {
     protected abstract GpuProvider provider();
@@ -75,12 +79,12 @@ abstract class DecodeAttentionConformance {
     }
 
     /** Runs a pass of q's rows (the last q[0].length positions of the cache's keys), returning O as [heads][queries][d]. */
-    short[][][] run(Filled f, short[][][] q, int window, boolean softwareExp) {
+    short[][][] run(Filled f, short[][][] q, int window) {
         int heads = q.length, queries = q[0].length, d = q[0][0].length;
         var qb = ByteBuffer.allocate(2 * heads * queries * d).order(ByteOrder.LITTLE_ENDIAN);
         for (short[][] h : q) for (short[] row : h) for (short x : row) qb.putShort(x);
         short[][][] o = new short[heads][queries][d];
-        try (var attention = DecodeAttention.create(device, softwareExp); var gq = buffer(qb.capacity()); var go = buffer(qb.capacity());
+        try (var attention = DecodeAttention.create(device); var gq = buffer(qb.capacity()); var go = buffer(qb.capacity());
              var e = device.encoder()) {
             e.upload(gq, qb.array());
             attention.encode(e, gq, f.cache(), 0, f.sequence(), go, heads, queries, window, (float) (1 / Math.sqrt(d)));
@@ -93,7 +97,7 @@ abstract class DecodeAttentionConformance {
     }
 
     /** The pass's last rows alone: row r of a pass ending at `keys` attends keys - queries + 1 + r keys. */
-    short[][][] solo(Filled f, short[][][] q, int window, boolean softwareExp, int keys) {
+    short[][][] solo(Filled f, short[][][] q, int window, int keys) {
         int heads = q.length, queries = q[0].length, d = q[0][0].length;
         short[][][] o = new short[heads][queries][d];
         for (int r = queries - 1; r >= 0; r--) {   // longest first: truncation only shrinks the sequence
@@ -101,38 +105,47 @@ abstract class DecodeAttentionConformance {
             f.cache().truncate(f.sequence(), n);
             short[][][] one = new short[heads][1][];
             for (int h = 0; h < heads; h++) one[h][0] = q[h][r];
-            short[][][] out = run(f, one, window, softwareExp);
+            short[][][] out = run(f, one, window);
             for (int h = 0; h < heads; h++) o[h][r] = out[h][0];
         }
         return o;
     }
 
-    void checkTwin(Filled f, short[][][] q, short[][][] got, int keys, int window, String what) {
+    /** The twin's FP16 output for every row of the pass, [heads][queries][d]. */
+    static short[][][] twin(Filled f, short[][][] q, int keys, int window) {
         int heads = q.length, queries = q[0].length, d = q[0][0].length, hpk = heads / f.k().length;
+        short[][][] want = new short[heads][queries][d];
         for (int h = 0; h < heads; h++)
             for (int r = 0; r < queries; r++) {
                 int n = keys - queries + 1 + r, start = window == 0 || n <= window ? 0 : n - window;
-                float[] want = DecodeAttention.reference(q[h][r], f.of(h / hpk), n, start, (float) (1 / Math.sqrt(d)));
-                for (int i = 0; i < d; i++)
-                    assertEquals(Float.floatToFloat16(want[i]), got[h][r][i], what + " head " + h + " row " + r + " (n = " + n + ") dim " + i);
+                float[] o = DecodeAttention.reference(q[h][r], f.of(h / hpk), n, start, (float) (1 / Math.sqrt(d)));
+                for (int i = 0; i < d; i++) want[h][r][i] = Float.floatToFloat16(o[i]);
             }
+        return want;
     }
 
-    /** In both kernel mappings the device has. */
-    @Test void equalsTheTwin() { forEachMapping(this::equalsTheTwinInMapping); }
+    static void assertSame(short[][][] want, short[][][] got, int keys, String what) {
+        int queries = want[0].length;
+        for (int h = 0; h < want.length; h++)
+            for (int r = 0; r < queries; r++)
+                for (int i = 0; i < want[h][r].length; i++)
+                    assertEquals(want[h][r][i], got[h][r][i], what + " head " + h + " row " + r + " (n = " + (keys - queries + 1 + r) + ") dim " + i);
+    }
 
-    private void equalsTheTwinInMapping() {
+    @Test void equalsTheTwin() {
+        var mappings = mappings();
         var r = new SplittableRandom(2401);
         int[][] shapes = {{8, 2, 64}, {8, 2, 128}, {8, 2, 256}, {4, 4, 128}, {16, 2, 128}};   // heads, kvHeads, headDim
         for (int[] s : shapes) {
             for (int keys : new int[] {16, 33, 600, 1100, 4100}) {
                 try (var f = fill(s[1], s[2], keys, r.split())) {
-                    for (int queries : new int[] {1, 4, 16}) {
+                    for (int queries : new int[] {1, 4, 5, 16}) {
                         if (queries > keys) continue;
                         for (int window : new int[] {0, 300}) {
                             var q = queries(s[0], queries, s[2], r.split());
-                            checkTwin(f, q, run(f, q, window, true), keys, window,
-                                    "heads " + s[0] + "/" + s[1] + " d " + s[2] + " keys " + keys + " rows " + queries + " window " + window);
+                            short[][][] want = twin(f, q, keys, window);
+                            String what = "heads " + s[0] + "/" + s[1] + " d " + s[2] + " keys " + keys + " rows " + queries + " window " + window;
+                            for (var m : mappings) m.apply(() -> assertSame(want, run(f, q, window), keys, m + ": " + what));
                         }
                     }
                 }
@@ -140,50 +153,119 @@ abstract class DecodeAttentionConformance {
         }
     }
 
-    /** In both kernel mappings the device has. */
-    @Test void rowsAreIndependentOfThePass() { forEachMapping(this::rowsAreIndependentOfThePassInMapping); }
-
-    private void rowsAreIndependentOfThePassInMapping() {
-        var r = new SplittableRandom(2402);
-        for (boolean softwareExp : new boolean[] {true, false}) {
-            for (int keys : new int[] {1040, 4111}) {
-                try (var f = fill(2, 128, keys, r.split())) {
-                    var q = queries(8, 16, 128, r.split());
-                    short[][][] pass = run(f, q, 0, softwareExp), alone = solo(f, q, 0, softwareExp, keys);
-                    for (int h = 0; h < 8; h++)
-                        for (int row = 0; row < 16; row++)
-                            for (int i = 0; i < 128; i++)
-                                assertEquals(alone[h][row][i], pass[h][row][i], "exp " + (softwareExp ? "software" : "device") + " keys " + keys + " head " + h + " row " + row + " dim " + i);
+    /** solo() truncates the sequence, so each mapping gets a fresh fill of the same keys and values (same seed). */
+    @Test void rowsAreIndependentOfThePass() {
+        var mappings = mappings();
+        for (int keys : new int[] {1040, 4111}) {
+            var q = queries(8, 16, 128, new SplittableRandom(2402 + keys));
+            for (var m : mappings) {
+                try (var f = fill(2, 128, keys, new SplittableRandom(2412 + keys))) {
+                    m.apply(() -> {
+                        short[][][] pass = run(f, q, 0);
+                        assertSame(solo(f, q, 0, keys), pass, keys, m + ": keys " + keys + " pass against alone");
+                    });
                 }
             }
         }
     }
 
-    /** Rows n = 16,383 .. 16,398: the first row has S = 512, the rest S = 1024; each equals the twin and its solo run. */
-    /** In both kernel mappings the device has. */
-    @Test void passStraddlingARangeBoundary() { forEachMapping(this::passStraddlingARangeBoundaryInMapping); }
-
-    private void passStraddlingARangeBoundaryInMapping() {
-        var r = new SplittableRandom(2403);
-        int keys = 16398;
-        try (var f = fill(2, 128, keys, r.split())) {
-            var q = queries(8, 16, 128, r.split());
-            short[][][] pass = run(f, q, 0, true);
-            checkTwin(f, q, pass, keys, 0, "straddling pass");
-            short[][][] alone = solo(f, q, 0, true, keys);
-            for (int h = 0; h < 8; h++)
-                for (int row = 0; row < 16; row++)
-                    for (int i = 0; i < 128; i++)
-                        assertEquals(alone[h][row][i], pass[h][row][i], "straddle head " + h + " row " + row + " dim " + i);
+    /**
+     * Passes whose rows straddle an NSG threshold (n = 2,048 / 2,049 and 4,096 / 4,097) at an odd row, where pairing
+     * the pass's rows in order would put the two classes' rows in one group: each row equals the twin and its solo run.
+     */
+    @Test void passStraddlingAnNsgThreshold() {
+        var mappings = mappings();
+        int[][] cases = {{2051, 6, 0, 64}, {4109, 16, 0, 128}, {4109, 16, 300, 128}, {4101, 8, 0, 256}};   // keys, rows, window, d
+        for (int[] c : cases) {
+            int keys = c[0], window = c[2], d = c[3];
+            long seed = 2403L * keys + c[1] + window + d;
+            var q = queries(8, c[1], d, new SplittableRandom(seed + 1));
+            short[][][] want;
+            try (var f = fill(2, d, keys, new SplittableRandom(seed))) {
+                want = twin(f, q, keys, window);
+            }
+            String what = "keys " + keys + " rows " + c[1] + " window " + window + " d " + d;
+            for (var m : mappings) {
+                try (var f = fill(2, d, keys, new SplittableRandom(seed))) {   // solo() truncates: a fresh fill per mapping
+                    m.apply(() -> {
+                        assertSame(want, run(f, q, window), keys, m + ": straddling pass, " + what);
+                        assertSame(want, solo(f, q, window, keys), keys, m + ": straddling rows alone, " + what);
+                    });
+                }
+            }
         }
     }
 
-    /** Runs body where the kernels run (32-wide subgroups); one mapping today. */
-    void forEachMapping(Runnable body) {
-        try (var probe = DecodeAttention.create(device, true)) {
-            org.junit.jupiter.api.Assumptions.assumeTrue(probe.supported(), "needs 32-wide subgroups");
+    /**
+     * Stale non-finite keys and values past the sequence's end (left by a truncation in its last page) never reach the
+     * output: the kernels read no value past the last row's keys and mask every score there.
+     */
+    @Test void staleValuesPastTheEndDoNotLeak() {
+        var mappings = mappings();
+        for (int[] c : new int[][] {{1100, 1}, {1100, 16}, {4100, 5}, {600, 4}}) {   // keys (not a multiple of the page), rows
+            int keys = c[0], rows = c[1];
+            var q = queries(8, rows, 128, new SplittableRandom(2404L + keys + rows));
+            short[][][] want;
+            try (var f = fill(2, 128, keys, new SplittableRandom(2414L + keys))) {
+                want = twin(f, q, keys, 0);
+            }
+            for (var m : mappings) {
+                try (var f = fill(2, 128, keys, new SplittableRandom(2414L + keys))) {
+                    poisonTail(f, keys);
+                    m.apply(() -> assertSame(want, run(f, q, 0), keys, m + ": NaN past the end, keys " + keys + " rows " + rows));
+                }
+            }
         }
-        body.run();
+    }
+
+    /** Writes NaN keys and values at positions keys .. the end of the last page, then truncates back to keys tokens. */
+    void poisonTail(Filled f, int keys) {
+        int kvHeads = f.k().length, d = f.k()[0][0].length, tail = Math.ceilDiv(keys, PAGE) * PAGE - keys;
+        var nan = ByteBuffer.allocate(2 * kvHeads * tail * d).order(ByteOrder.LITTLE_ENDIAN);
+        while (nan.hasRemaining()) nan.putShort((short) 0x7E00);
+        try (var gk = buffer(nan.capacity()); var gv = buffer(nan.capacity()); var e = device.encoder()) {
+            e.upload(gk, nan.array()).upload(gv, nan.array());
+            f.cache().reserve(e, f.sequence(), tail);
+            f.cache().write(e, 0, f.sequence(), keys, gk, gv, tail, tail * d, d);
+            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+        }
+        f.cache().truncate(f.sequence(), keys);
+    }
+
+    /** An implementation and mapping: the adapted Metal kernels with forced rows per group (0: the table), or Slang. */
+    record Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup) {
+        void apply(Runnable body) {
+            var kernels0 = DecodeAttention.kernelsOverride;
+            int rows0 = DecodeAttention.rowsOverride;
+            DecodeAttention.kernelsOverride = kernels;
+            DecodeAttention.rowsOverride = rowsPerGroup;
+            try {
+                body.run();
+            } finally {
+                DecodeAttention.kernelsOverride = kernels0;
+                DecodeAttention.rowsOverride = rows0;
+            }
+        }
+
+        @Override public String toString() {
+            return kernels == DecodeAttention.Kernels.SLANG ? "slang" : "metal, rows per group " + (rowsPerGroup == 0 ? "by table" : rowsPerGroup);
+        }
+    }
+
+    /** The mappings this device runs (the test is skipped when there are none). */
+    List<Mapping> mappings() {
+        List<Mapping> all = List.of(new Mapping(DecodeAttention.Kernels.METAL, 0), new Mapping(DecodeAttention.Kernels.METAL, 1),
+                new Mapping(DecodeAttention.Kernels.METAL, 2), new Mapping(DecodeAttention.Kernels.SLANG, 0));
+        List<Mapping> runs = new ArrayList<>();
+        for (var m : all) {
+            m.apply(() -> {
+                try (var probe = DecodeAttention.create(device)) {
+                    if (probe.supported()) runs.add(m);
+                }
+            });
+        }
+        org.junit.jupiter.api.Assumptions.assumeFalse(runs.isEmpty(), "needs Metal or 32-wide subgroups");
+        return runs;
     }
 
     GpuBuffer buffer(long bytes) {

@@ -1,0 +1,39 @@
+DynamisMLKernels third-party notices
+
+DynamisMLKernels is licensed under the Apache License, Version 2.0 (see LICENSE). It includes material derived from
+the third-party software below, which is distributed under its own licence. This file ships in every
+DynamisMLKernels jar (META-INF/THIRD-PARTY-NOTICES) and in the release bundle.
+
+-------------------------------------------------------------------------------
+llama.cpp
+https://github.com/ggml-org/llama.cpp, revision 1579b02545274244eb159d204218d8dfab37baf0
+
+Used in: dynamis-ml-kernels-gpu, the Metal implementation of decode attention (contract v2 C2.4).
+  - dynamis-ml-kernels-gpu/src/main/metal/attn_decode_metal.metal, derived from kernel_flash_attn_ext_vec and
+    kernel_flash_attn_ext_vec_reduce (ggml/src/ggml-metal);
+  - the kernels generated from it: org/dynamisengine/nn/gpu/primitives/kernels-metal/ in the dynamis-ml-kernels-gpu jar.
+The changes from llama.cpp are listed at the head of attn_decode_metal.metal.
+
+Licence: MIT
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
