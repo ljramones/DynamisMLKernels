@@ -22,14 +22,14 @@ class PagedKvCacheTest {
         var library = GemmF16.KERNELS;
         var layout = ParameterLayout.of(library, kernel);
         var bounds = library.pipeline(kernel, List.of(Access.READ, Access.READ, Access.READ_WRITE,
-                Access.READ_WRITE, Access.READ), Set.of(), Set.of()).replayBounds();
+                Access.READ_WRITE, Access.READ, Access.READ_WRITE), Set.of(), Set.of()).replayBounds();
         var parameters = layout.block().u32("kvHeads", 1).u32("headDim", 2).u32("tokens", 2)
                 .u32("position", 0).u32("pageSize", 32).u32("headStride", 4).u32("tokenStride", 2)
                 .u32("gridX", 1).u32("reservedTokens", 7).bytes();
         var groups = new Dimensions(1, 1, 1);
         var regions = Map.of(0, new ReplayBounds.Region(1, 0, 8), 1, new ReplayBounds.Region(2, 0, 8),
                 2, new ReplayBounds.Region(3, 0, 128), 3, new ReplayBounds.Region(4, 0, 128),
-                4, new ReplayBounds.Region(5, 0, 16));
+                4, new ReplayBounds.Region(5, 0, 16), 5, new ReplayBounds.Region(6, 0, 16));
         var original = new ReplayBounds.Arguments(parameters, groups, regions);
         var patch = ByteBuffer.wrap(parameters).order(ByteOrder.LITTLE_ENDIAN);
         // NNJava looks up this offset in the release manifest and patches a copy of the recorded parameters.

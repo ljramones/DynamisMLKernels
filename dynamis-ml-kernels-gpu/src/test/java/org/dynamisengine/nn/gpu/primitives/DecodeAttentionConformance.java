@@ -200,8 +200,9 @@ abstract class DecodeAttentionConformance {
     }
 
     /**
-     * Stale non-finite keys and values past the sequence's end (left by a truncation in its last page) never reach the
-     * output: the kernels read no value past the last row's keys and mask every score there.
+     * Non-finite bits in the pool past the sequence's end (memory the sequence never wrote; the write check keeps NaN and
+     * infinity out of written tokens) never reach the output: the kernels read no value past the last row's keys and
+     * mask every score there.
      */
     @Test void staleValuesPastTheEndDoNotLeak() {
         var mappings = mappings();
@@ -221,18 +222,21 @@ abstract class DecodeAttentionConformance {
         }
     }
 
-    /** Writes NaN keys and values at positions keys .. the end of the last page, then truncates back to keys tokens. */
+    /** Puts NaN keys and values straight into the pool at positions keys .. the end of the last page. */
     void poisonTail(Filled f, int keys) {
-        int kvHeads = f.k().length, d = f.k()[0][0].length, tail = Math.ceilDiv(keys, page()) * page() - keys;
-        var nan = ByteBuffer.allocate(2 * kvHeads * tail * d).order(ByteOrder.LITTLE_ENDIAN);
+        int kvHeads = f.k().length, d = f.k()[0][0].length, ps = page(), tail = Math.ceilDiv(keys, ps) * ps - keys;
+        var nan = ByteBuffer.allocate(2 * tail * d).order(ByteOrder.LITTLE_ENDIAN);
         while (nan.hasRemaining()) nan.putShort((short) 0x7E00);
-        try (var gk = buffer(nan.capacity()); var gv = buffer(nan.capacity()); var e = device.encoder()) {
-            e.upload(gk, nan.array()).upload(gv, nan.array());
-            f.cache().reserve(e, f.sequence(), tail);
-            f.cache().write(e, 0, f.sequence(), keys, gk, gv, tail, tail * d, d);
+        int last = f.sequence().pages()[keys / ps];
+        try (var e = device.encoder()) {
+            for (int h = 0; h < kvHeads; h++) {
+                long at = 2L * d * (((long) last * kvHeads + h) * ps + keys % ps);
+                try (var k = f.cache().keys(0).slice(at, nan.capacity()); var v = f.cache().values(0).slice(at, nan.capacity())) {
+                    e.upload(k, nan.array()).upload(v, nan.array());
+                }
+            }
             try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
         }
-        f.cache().truncate(f.sequence(), keys);
     }
 
     /** An implementation and mapping: the adapted Metal kernels with forced rows per group (0: the table), or Slang. */

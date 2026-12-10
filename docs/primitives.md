@@ -117,9 +117,11 @@ var gradient = GemmF16.Shape.ofTransposedA(out, in, tokens, 1f, 0f);    // dW = 
   - **BF16** is never narrowed to FP16, whose exponent range is smaller.
   - **Subnormals:** devices that flush FP32 subnormals (Apple GPUs) also flush BF16 subnormal inputs.
 - **FP32:** products round, so each step is one fused multiply-add.
-  - **The references** use `Math.fma`, and are bit for bit where the device reports `FUSED_FMA` (native Metal and
-    MoltenVK).
-  - **On lavapipe drivers that round `fma` twice,** results are within the bound. The runtime measures fusion on each device.
+  - **The references** use `Math.fma`, and are bit for bit where the device has `FUSED_FMA` (native Metal, MoltenVK,
+    and CI's lavapipe: Mesa 26.2.4 with LLVM 22.1.2).
+  - **`FUSED_FMA` is measured, not reported by the driver:** DynamisGPU runs `fma(x, x, -(x*x))` on each device at open
+    (one rounding leaves the residual 2^-24, two leave 0), and the conformance suite cross-checks it with its own probe.
+    On a device that rounds `fma` twice, results are within the bound.
 - **References:** `reference(algorithm, Elements a, Elements b, ...)` reads A and B through `GemmF16.Elements`
   (`fp16`, `bf16`, `fp32`). `bf16ToFloat` and `floatToBf16` (ties to even) convert.
 - **The matrix kernel** takes FP16 and FP32. FP32 SIMD-group matrices ran at only 2.7 to 3.0 TFLOP/s at 4096^3,

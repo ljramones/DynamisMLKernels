@@ -41,7 +41,15 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
  *       operations: a 32-thread workgroup per stream, exchanges through group memory, the same order.
  * </ul>
  * Every implementation's conformance also runs on Metal, so none can drift. C2.4 is defined with fused multiply-adds, so
- * a device without one ({@code GpuCapabilities.FUSED_FMA}; lavapipe rounds fma twice) is not supported.
+ * every implementation requires {@code GpuCapabilities.FUSED_FMA}, which DynamisGPU measures by running an fma that one
+ * rounding and two roundings answer differently (not from the driver's report); a device measuring two roundings is not
+ * supported.
+ * <p>
+ * <b>Finite keys and values.</b> With finite K/V, rows are invariant; non-finite K/V is detected at write
+ * ({@link PagedKvCache#write} fails the submission, {@link PagedKvCache#NONFINITE_KEY}, {@link PagedKvCache#NONFINITE_VALUE}).
+ * The Metal kernels clamp value loads past a row's end to its group's last key (weight 0, and 0 times NaN is NaN), so a
+ * non-finite value there could otherwise reach the other row of a pair. The check covers keys too: an additive mask
+ * (llama.cpp's) turns a non-finite key's score into NaN rather than minus infinity.
  */
 public final class DecodeAttention implements AutoCloseable {
     /** C2.4 (Larry, 2026-12-09): keys per chunk, and the groups of streams (workgroups). */

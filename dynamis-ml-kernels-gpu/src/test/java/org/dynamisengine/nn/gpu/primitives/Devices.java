@@ -66,9 +66,13 @@ final class Devices {
     /**
      * Backends for parity tests that require a fused {@code fma} (one rounding). A Vulkan device without the strict
      * FP32 execution mode is listed to report a skip when the case runs. Float kernels port Vectrix's {@code Math.fma}, so only
-     * devices with fused fma can match Vectrix bit for bit. Vulkan does not require a fused fma (its precision rules inherit fma from
-     * a multiply followed by an add), and Mesa's lavapipe computes it with two roundings. Integer, conversion and
-     * engine kernels need no fma and run on every backend.
+     * devices with fused fma can match Vectrix bit for bit. Vulkan does not require a fused fma (its precision rules allow a
+     * multiply followed by an add), so whether a device fuses is measured, never taken from the driver: DynamisGPU's
+     * {@code FeatureProbe} runs {@code fma(x, x, -(x*x))} at open (the residual 2^-24 with one rounding, 0 with two), and
+     * {@link DeviceCapabilitiesTest} cross-checks it with this project's math_probe on every backend. CI's lavapipe (Mesa
+     * 26.2.4, LLVM 22.1.2, x86-64-v3) measures fused, so these tests run there; a device measuring two roundings skips
+     * them, and C2.4 decode attention reports itself unsupported. Integer, conversion and engine kernels need no fma and
+     * run on every backend.
      */
     static List<String> namesWithFusedFma() {
         // Keep unsupported Vulkan kernel cases visible as JUnit skips when they try to open their device.

@@ -30,6 +30,12 @@ import java.util.Set;
  * <b>Writing a step.</b> {@link #reserve} grows a sequence by n tokens (pages from the pool, copies recorded on the
  * encoder), then {@link #write} stores each layer's new keys and values at their positions.
  * <p>
+ * <b>Only finite keys and values</b> (Phase 2a, C2.4). The write checks every new half: a NaN or an infinity fails the
+ * submission with {@link ComputeException.Code#KERNEL_ERROR}, whose {@link KernelErrors} report carries
+ * {@link #NONFINITE_KEY} and/or {@link #NONFINITE_VALUE} and, as its index, the first such token's position. Decode
+ * attention's row invariance holds for finite keys and values; this check is how non-finite ones are caught. The
+ * words are stored even so: after the error, truncate the sequence to before that position (or close it).
+ * <p>
  * <b>Facts without a sync.</b> {@link #stats()} and a sequence's {@link Sequence#tokens()} and {@link Sequence#pages()}
  * are host-side bookkeeping, readable at any time without waiting for the GPU. Pages referenced by a pinned (active)
  * sequence are pinned; pages referenced only by unpinned ones (a serving layer's cached prefixes) are evictable,
@@ -39,6 +45,14 @@ import java.util.Set;
  * Methods are thread-safe (synchronized); the GPU work they record must be submitted in the order recorded.
  */
 public final class PagedKvCache implements AutoCloseable {
+    /**
+     * The code (a {@link KernelErrors} bit mask, including {@code DG_ERROR_NONFINITE}) that {@link #write} reports when
+     * a new key holds a NaN or an infinity.
+     */
+    public static final int NONFINITE_KEY = 0x12;
+    /** The code {@link #write} reports when a new value holds a NaN or an infinity. */
+    public static final int NONFINITE_VALUE = 0x22;
+
     /**
      * The cache's dimensions.
      *
@@ -137,7 +151,8 @@ public final class PagedKvCache implements AutoCloseable {
                 values[l] = pool("kv-values-" + l);
             }
             this.pipelines = PipelineSet.compile(device, List.of(GemmF16.KERNELS.pipeline("kv_write",
-                    List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ_WRITE, Access.READ), Set.of(GpuCapabilities.FP32), Set.of())));
+                    List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ_WRITE, Access.READ, Access.READ_WRITE),
+                    Set.of(GpuCapabilities.FP32), Set.of())));
             this.layout = ParameterLayout.of(GemmF16.KERNELS, "kv_write");
         } catch (RuntimeException e) {
             for (var b : keys) if (b != null) b.close();
@@ -260,9 +275,36 @@ public final class PagedKvCache implements AutoCloseable {
      * {@code position ..} of {@code s} (already {@link #reserve reserved}), FP16. {@code headStride} and
      * {@code tokenStride} are the sources' strides in halves (even): {@code tokens * headDim} and {@code headDim} for
      * {@code [kvHeads][tokens][headDim]}, {@code headDim} and {@code kvHeads * headDim} for {@code [tokens][kvHeads][headDim]}.
+     * A NaN or an infinity among them fails the submission ({@link ComputeException.Code#KERNEL_ERROR}, codes
+     * {@link #NONFINITE_KEY} and {@link #NONFINITE_VALUE}). The check reads the report back, so this encoder can't become
+     * a recording: use {@link #write(GpuCommandEncoder, int, Sequence, int, GpuBuffer, GpuBuffer, int, int, int, GpuBuffer)}
+     * there.
      */
     public synchronized GpuCommandEncoder write(GpuCommandEncoder encoder, int layer, Sequence s, int position, GpuBuffer k, GpuBuffer v,
             int tokens, int headStride, int tokenStride) {
+        return write(encoder, layer, s, position, k, v, tokens, headStride, tokenStride, null, null);
+    }
+
+    /** {@link #write} reporting into the next slot of this encoder's error batch, checked when it is submitted. */
+    public synchronized GpuCommandEncoder write(GpuCommandEncoder encoder, int layer, Sequence s, int position, GpuBuffer k, GpuBuffer v,
+            int tokens, int headStride, int tokenStride, GpuCommandEncoder.ErrorBatch errors) {
+        return write(encoder, layer, s, position, k, v, tokens, headStride, tokenStride, Checks.notNull(errors, "errors"), null);
+    }
+
+    /**
+     * {@link #write} reporting into {@code errors}, a {@link KernelErrors} buffer the caller resets
+     * ({@link GpuCommandEncoder#resetErrors}) and checks ({@link GpuCommandEncoder#checkErrors}), possibly in another
+     * submission: the form for a recording, whose replays then accumulate their reports there.
+     */
+    public synchronized GpuCommandEncoder write(GpuCommandEncoder encoder, int layer, Sequence s, int position, GpuBuffer k, GpuBuffer v,
+            int tokens, int headStride, int tokenStride, GpuBuffer errors) {
+        Checks.notNull(errors, "errors");
+        if (errors.bytes() < KernelErrors.BYTES) throw new IllegalArgumentException("an error buffer needs " + KernelErrors.BYTES + " bytes");
+        return write(encoder, layer, s, position, k, v, tokens, headStride, tokenStride, null, errors);
+    }
+
+    private GpuCommandEncoder write(GpuCommandEncoder encoder, int layer, Sequence s, int position, GpuBuffer k, GpuBuffer v,
+            int tokens, int headStride, int tokenStride, GpuCommandEncoder.ErrorBatch batch, GpuBuffer errors) {
         live(s);
         layerIndex(layer);
         if (position < 0 || tokens < 0 || (long) position + tokens > s.tokens)
@@ -279,8 +321,14 @@ public final class PagedKvCache implements AutoCloseable {
                 .u32("position", position).u32("pageSize", config.pageSize()).u32("headStride", headStride).u32("tokenStride", tokenStride)
                 .u32("gridX", grid.gridX()).u32("reservedTokens", s.tokens).bytes();
         detachSharedPages(encoder, s, position / config.pageSize(), Math.ceilDiv(position + tokens, config.pageSize()));
-        try (var table = table(s)) {
-            encoder.dispatch(pipelines.get(0), Map.of(0, k, 1, v, 2, keys[layer], 3, values[layer], 4, table), params, grid.groups(), "kv.write");
+        boolean own = batch == null && errors == null;
+        try (var table = table(s);
+             var slot = errors != null ? null : batch != null ? batch.next(encoder) : device.allocate(KernelErrors.descriptor().withLabel("kv-write-errors"))) {
+            var report = errors != null ? errors : slot;
+            if (own) encoder.resetErrors(report);
+            encoder.dispatch(pipelines.get(0), Map.of(0, k, 1, v, 2, keys[layer], 3, values[layer], 4, table, 5, report), params, grid.groups(),
+                    "kv.write");
+            if (own) encoder.checkErrors(report);
         }
         return encoder;
     }
