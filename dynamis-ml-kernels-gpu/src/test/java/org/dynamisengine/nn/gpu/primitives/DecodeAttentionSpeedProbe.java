@@ -29,10 +29,6 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
     @Test void speed() {
         var r = new SplittableRandom(2410);
         var report = new StringBuilder("keys rows | today us (path) | v2 us | v2/today\n");
-        String forced = System.getProperty("phase2a.attentionMapping");
-        DecodeAttention.forceMapping = forced == null ? null : DecodeAttention.Mapping.valueOf(forced);
-        DecodeAttention.partitionShift = Integer.getInteger("phase2a.partitionShift", 4);
-        report.append("mapping " + (forced == null ? "default" : forced) + ", partition shift " + DecodeAttention.partitionShift + "\n");
         for (int keys : new int[] {4096, 32768}) {
             try (var f = fill(8, 128, keys, r.split()); var today = AttentionF16.create(device, Precision.FP16);
                  var v2 = DecodeAttention.create(device, false)) {
@@ -48,11 +44,29 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
                         String[] v2Path = new String[1];
                         double t2 = median(e -> v2.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, (float) (1 / Math.sqrt(128))), v2Path);
                         report.append(String.format(Locale.ROOT, "%5d %4d | %8.1f (%s) | %8.1f (%s) | %.2f%n", keys, rows, t0, todayPath[0], t2, v2Path[0], t2 / t0));
+                        double w0 = wall(e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape));
+                        double w2 = wall(e -> v2.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, (float) (1 / Math.sqrt(128))));
+                        report.append(String.format(Locale.ROOT, "      wall clock (llama.cpp's method): today %8.1f | v2 %8.1f | %.2f%n", w0, w2, w2 / w0));
                     }
                 }
             }
         }
         System.out.println(report);
+    }
+
+    /** Wall clock per call: 64 calls back to back in one unprofiled submission, median of 7 (after 2 warm-ups). */
+    double wall(Consumer<GpuCommandEncoder> call) {
+        List<Double> times = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            try (var e = device.encoder()) {
+                for (int c = 0; c < 64; c++) call.accept(e);
+                long t = System.nanoTime();
+                try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                if (i >= 2) times.add((System.nanoTime() - t) / 1e3 / 64);
+            }
+        }
+        times.sort(null);
+        return times.get(times.size() / 2);
     }
 
     /** Median over REPEATS (after 3 warm-ups) of one call's summed GPU dispatch time, in microseconds. */

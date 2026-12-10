@@ -178,17 +178,12 @@ abstract class DecodeAttentionConformance {
         }
     }
 
-    /** Runs body in every kernel mapping (where it runs; else the portable kernel stands in): the same order, the same bits. */
+    /** Runs body where the kernels run (32-wide subgroups); one mapping today. */
     void forEachMapping(Runnable body) {
-        var saved = DecodeAttention.forceMapping;
-        try {
-            for (var mapping : DecodeAttention.Mapping.values()) {
-                DecodeAttention.forceMapping = mapping;
-                body.run();
-            }
-        } finally {
-            DecodeAttention.forceMapping = saved;
+        try (var probe = DecodeAttention.create(device, true)) {
+            org.junit.jupiter.api.Assumptions.assumeTrue(probe.supported(), "needs 32-wide subgroups");
         }
+        body.run();
     }
 
     GpuBuffer buffer(long bytes) {
