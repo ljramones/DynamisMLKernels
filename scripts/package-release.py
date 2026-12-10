@@ -9,6 +9,9 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import check_notices  # noqa: E402
+
 version, repository_arg = sys.argv[1:]
 repository = Path(repository_arg).resolve()
 out = repository.parent
@@ -34,6 +37,10 @@ for artifact in artifacts:
         with zipfile.ZipFile(required[1]) as jar:
             if "module-info.class" not in jar.namelist():
                 raise SystemExit(f"{artifact} has no module descriptor ({modules[artifact]})")
+        # MIT and Apache notices travel with every jar (llama.cpp-derived Metal kernels: THIRD-PARTY-NOTICES)
+        problems = check_notices.check_jars([str(f) for f in required[1:]])
+        if problems:
+            raise SystemExit("Licence notices:\n  " + "\n  ".join(problems))
 
 readme = f"""DynamisMLKernels {version}
 
@@ -44,6 +51,8 @@ This Maven repository bundle is distributed through GitHub, not Maven Central. R
   org.dynamisengine:dynamis-ml-kernels-gpu:{version}  (JPMS org.dynamisengine.nn.gpu.primitives)
 
 Install with `sh install.sh`, or use this directory's repository/ folder as a Maven file repository.
+Licence: Apache 2.0 (LICENSE). Third-party notices, including llama.cpp's MIT licence for the Metal decode-attention
+kernels: THIRD-PARTY-NOTICES (also META-INF/ in every jar).
 Install first: dynamis-parent 1.0.1, Vectrix 5.0.0 and DynamisGPU 2.0.0 from their GitHub releases
 (https://github.com/ljramones/dynamis-parent, .../vectrix, .../DynamisGPU).
 """
@@ -71,6 +80,8 @@ with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr(info, data, zipfile.ZIP_DEFLATED)
 
     entry("README.txt", readme)
+    entry("LICENSE", (root / "LICENSE").read_bytes())
+    entry("THIRD-PARTY-NOTICES", (root / "THIRD-PARTY-NOTICES").read_bytes())
     entry("install.sh", install, 0o755)
     for file in sorted(repository.rglob("*")):
         if not file.is_file():

@@ -57,8 +57,8 @@ final class PrimitiveReplayBounds {
                 "kv_write exceeds the captured page table");
         require(edited.groups().equals(recorded.groups()), "kv_write grid differs from the captured token count");
         for (int slot = 0; slot < 2; slot++) keepCapacity(recorded, edited, slot);
-        for (int slot = 2; slot <= 4; slot++)
-            require(edited.binding(slot).equals(recorded.binding(slot)), "kv_write must use the captured pools and page table");
+        for (int slot = 2; slot <= 5; slot++)
+            require(edited.binding(slot).equals(recorded.binding(slot)), "kv_write must use the captured pools, page table and error report");
     }
 
     private static void decode(ParameterLayout layout, int tier, Arguments recorded, Arguments edited) {

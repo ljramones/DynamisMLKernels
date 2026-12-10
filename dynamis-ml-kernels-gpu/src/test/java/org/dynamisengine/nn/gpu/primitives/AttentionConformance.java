@@ -123,11 +123,12 @@ abstract class AttentionConformance {
     @Disabled("https://github.com/ljramones/NNJava/issues/11")
     @Test void forkRejectsCapturedWriteAndRecapturePreservesTheChild() {
         try (var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, 1, 2, 32, 2));
-             var parent = cache.newSequence(); var input = buffer(4); var setup = device.encoder(); var step = device.encoder()) {
+             var parent = cache.newSequence(); var input = buffer(4); var setup = device.encoder(); var step = device.encoder();
+             var errors = device.allocate(KernelErrors.descriptor())) {
             cache.reserve(setup, parent, 1);
-            setup.fill(input, 11);
+            setup.fill(input, 11).resetErrors(errors);
             submit(setup);
-            cache.write(step, 0, parent, 0, input, input, 1, 2, 2);
+            cache.write(step, 0, parent, 0, input, input, 1, 2, 2, errors);
             try (var old = step.record()) {
                 submit(old);
                 try (var child = cache.fork(parent); var change = device.encoder(); var next = device.encoder()) {
@@ -139,7 +140,7 @@ abstract class AttentionConformance {
                         assertEquals(ComputeException.Code.STALE_RECORDING, rejected.code());
                     }
                     assertEquals(11, firstWord(cache, child));
-                    cache.write(next, 0, parent, 0, input, input, 1, 2, 2);
+                    cache.write(next, 0, parent, 0, input, input, 1, 2, 2, errors);
                     try (var fresh = next.record()) { submit(fresh); }
                     assertEquals(99, firstWord(cache, parent));
                     assertEquals(11, firstWord(cache, child));
@@ -158,13 +159,14 @@ abstract class AttentionConformance {
     @Disabled("https://github.com/ljramones/NNJava/issues/11")
     @Test void replayOfRecapturedCopyKeepsPreviouslyAppendedTokens() {
         try (var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, 1, 2, 32, 2));
-             var parent = cache.newSequence(); var input = buffer(4); var setup = device.encoder()) {
+             var parent = cache.newSequence(); var input = buffer(4); var setup = device.encoder();
+             var errors = device.allocate(KernelErrors.descriptor())) {
             cache.reserve(setup, parent, 3);
-            setup.fill(cache.keys(0), 0).fill(cache.values(0), 0).fill(input, 11);
+            setup.fill(cache.keys(0), 0).fill(cache.values(0), 0).fill(input, 11).resetErrors(errors);
             cache.write(setup, 0, parent, 0, input, input, 1, 2, 2);
             submit(setup);
             try (var child = cache.fork(parent); var step = device.encoder(); var more = device.encoder()) {
-                cache.write(step, 0, parent, 0, input, input, 1, 2, 2);
+                cache.write(step, 0, parent, 0, input, input, 1, 2, 2, errors);
                 try (var recording = step.record()) {
                     submit(recording);
                     more.fill(input, 99);
@@ -192,13 +194,14 @@ abstract class AttentionConformance {
     @Disabled("https://github.com/ljramones/NNJava/issues/11")
     @Test void rejectingAnUnsubmittedCopyPreservesTheInheritedPage() {
         try (var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, 1, 2, 32, 3));
-             var parent = cache.newSequence(); var input = buffer(4); var setup = device.encoder()) {
+             var parent = cache.newSequence(); var input = buffer(4); var setup = device.encoder();
+             var errors = device.allocate(KernelErrors.descriptor())) {
             cache.reserve(setup, parent, 1);
-            setup.fill(cache.keys(0), 0).fill(cache.values(0), 0).fill(input, 11);
+            setup.fill(cache.keys(0), 0).fill(cache.values(0), 0).fill(input, 11).resetErrors(errors);
             cache.write(setup, 0, parent, 0, input, input, 1, 2, 2);
             submit(setup);
             try (var firstChild = cache.fork(parent); var step = device.encoder()) {
-                cache.write(step, 0, parent, 0, input, input, 1, 2, 2);
+                cache.write(step, 0, parent, 0, input, input, 1, 2, 2, errors);
                 try (var rec = step.record(); var secondChild = cache.fork(parent)) {
                     // Reject the recording before any copy executes, independently of the parked lifetime policy.
                     rec.parameters(0, writePosition(1, 1));
@@ -216,11 +219,12 @@ abstract class AttentionConformance {
         var layout = ParameterLayout.of(GemmF16.KERNELS, "kv_write");
         var config = new PagedKvCache.Config(1, 1, 2, 32, 1);
         try (var cache = PagedKvCache.create(device, config); var sequence = cache.newSequence();
-             var key = buffer(4); var value = buffer(4); var setup = device.encoder(); var step = device.encoder()) {
+             var key = buffer(4); var value = buffer(4); var setup = device.encoder(); var step = device.encoder();
+             var errors = device.allocate(KernelErrors.descriptor())) {
             cache.reserve(setup, sequence, 7);
-            setup.fill(cache.keys(0), 0).fill(cache.values(0), 0).fill(key, 0x3c003800).fill(value, 0x40003c00);
+            setup.fill(cache.keys(0), 0).fill(cache.values(0), 0).fill(key, 0x3c003800).fill(value, 0x40003c00).resetErrors(errors);
             try (var job = device.queue().submit(setup)) { assertTrue(job.await(WAIT)); }
-            cache.write(step, 0, sequence, 0, key, value, 1, 2, 2);
+            cache.write(step, 0, sequence, 0, key, value, 1, 2, 2, errors);
             try (var recorded = step.record()) {
                 var bytes = layout.block().u32("kvHeads", 1).u32("headDim", 2).u32("tokens", 1).u32("position", 0)
                         .u32("pageSize", 32).u32("headStride", 2).u32("tokenStride", 2).u32("gridX", 1)
@@ -231,12 +235,109 @@ abstract class AttentionConformance {
             }
             try (var read = device.encoder()) {
                 var keys = read.download(cache.keys(0)); var values = read.download(cache.values(0));
+                read.checkErrors(errors);
                 try (var job = device.queue().submit(read)) { assertTrue(job.await(WAIT)); }
                 var k = ByteBuffer.wrap(keys.bytes()).order(ByteOrder.LITTLE_ENDIAN);
                 var v = ByteBuffer.wrap(values.bytes()).order(ByteOrder.LITTLE_ENDIAN);
                 for (int token = 0; token < 32; token++) {
                     assertEquals(token == 6 ? 0x3c003800 : 0, k.getInt(), "key at token " + token);
                     assertEquals(token == 6 ? 0x40003c00 : 0, v.getInt(), "value at token " + token);
+                }
+            }
+        }
+    }
+
+    /**
+     * C2.4: a NaN or an infinity in a new key or value fails the write's submission (KERNEL_ERROR) with the key and value
+     * codes and, as the report's index, the first such token's sequence position. The queue stays usable, and the
+     * sequence continues once truncated before that position.
+     */
+    @Test void nonFiniteKeysAndValuesFailTheWrite() {
+        var config = new PagedKvCache.Config(2, 2, 4, 32, 4);
+        int row = config.kvHeads() * config.headDim(), first = 33, tokens = 37, at = 5, later = 30;
+        short[] nonFinite = {(short) 0x7C00, (short) 0xFC00, (short) 0x7E00, (short) 0x7C01, (short) 0xFFFF};
+        var r = new SplittableRandom(4242);
+        for (short bad : nonFinite) {
+            for (int target = 1; target <= 3; target++) {   // 1: a key, 2: a value, 3: both
+                short[] k = halves((long) tokens * row, 4, r), v = halves((long) tokens * row, 4, r);
+                if ((target & 1) != 0) { k[at * row + row - 1] = bad; k[later * row] = bad; }
+                if ((target & 2) != 0) { v[at * row + 2] = bad; v[later * row + 5] = bad; }
+                int codes = ((target & 1) != 0 ? PagedKvCache.NONFINITE_KEY : 0) | ((target & 2) != 0 ? PagedKvCache.NONFINITE_VALUE : 0);
+                try (var cache = PagedKvCache.create(device, config); var s = cache.newSequence();
+                     var gk = buffer(2L * k.length); var gv = buffer(2L * v.length); var ok = buffer(2L * first * row)) {
+                    try (var e = device.encoder()) {
+                        e.upload(ok, bytes(halves((long) first * row, 4, r)));
+                        cache.reserve(e, s, first);
+                        cache.write(e, 1, s, 0, ok, ok, first, config.headDim(), row);
+                        submit(e);
+                    }
+                    try (var e = device.encoder()) {
+                        e.upload(gk, bytes(k)).upload(gv, bytes(v));
+                        cache.reserve(e, s, tokens);
+                        cache.write(e, 1, s, first, gk, gv, tokens, config.headDim(), row);
+                        var failure = assertThrows(ComputeException.class, () -> submit(e));
+                        assertEquals(ComputeException.Code.KERNEL_ERROR, failure.code());
+                        String want = String.format("codes 0x%08x, first index %d,", codes, first + at);
+                        assertTrue(failure.getMessage().contains(want), String.format("0x%04x target %d: %s", bad, target, failure.getMessage()));
+                    }
+                    cache.truncate(s, first + at);
+                    try (var e = device.encoder()) {
+                        cache.reserve(e, s, 1);
+                        cache.write(e, 1, s, first + at, ok, ok, 1, config.headDim(), row);
+                        submit(e);
+                    }
+                }
+            }
+        }
+    }
+
+    /** The largest finite halves, subnormals and signed zeros pass the write check. */
+    @Test void finiteExtremesPassTheWriteCheck() {
+        short[] edge = {0x7BFF, (short) 0xFBFF, 0x0001, (short) 0x8001, 0x0000, (short) 0x8000, 0x0400, 0x3C00};
+        try (var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, 1, 8, 32, 1)); var s = cache.newSequence();
+             var g = buffer(2L * edge.length); var e = device.encoder()) {
+            e.upload(g, bytes(edge));
+            cache.reserve(e, s, 1);
+            cache.write(e, 0, s, 0, g, g, 1, 8, 8);
+            submit(e);
+        }
+    }
+
+    /**
+     * The other report targets: a slot of the encoder's error batch, checked at submission; and a caller's buffer, the
+     * recording form, where replays accumulate reports until the caller checks.
+     */
+    @Test void writesReportIntoABatchSlotOrACallersBuffer() {
+        try (var cache = PagedKvCache.create(device, new PagedKvCache.Config(2, 1, 2, 32, 2)); var s = cache.newSequence();
+             var good = buffer(4); var nan = buffer(4); var errors = device.allocate(KernelErrors.descriptor())) {
+            try (var e = device.encoder()) {
+                e.fill(good, 0x3c003c00).fill(nan, 0x7e003c00).resetErrors(errors);
+                cache.reserve(e, s, 2);
+                submit(e);
+            }
+            try (var e = device.encoder()) {
+                var batch = e.batchErrors(2);
+                cache.write(e, 0, s, 0, good, good, 1, 2, 2, batch);
+                cache.write(e, 1, s, 1, good, nan, 1, 2, 2, batch);
+                var failure = assertThrows(ComputeException.class, () -> submit(e));
+                assertEquals(ComputeException.Code.KERNEL_ERROR, failure.code());
+                assertTrue(failure.getMessage().contains(String.format("codes 0x%08x, first index 1,", PagedKvCache.NONFINITE_VALUE)),
+                        failure.getMessage());
+            }
+            try (var step = device.encoder()) {
+                cache.write(step, 0, s, 1, good, good, 1, 2, 2, errors);
+                try (var recording = step.record()) {
+                    submit(recording);
+                    try (var check = device.encoder()) { check.checkErrors(errors); submit(check); }
+                    try (var poison = device.encoder()) { poison.fill(good, 0x7c003c00); submit(poison); }
+                    submit(recording);
+                    try (var check = device.encoder()) {
+                        check.checkErrors(errors);
+                        var failure = assertThrows(ComputeException.class, () -> submit(check));
+                        assertEquals(ComputeException.Code.KERNEL_ERROR, failure.code());
+                        int codes = PagedKvCache.NONFINITE_KEY | PagedKvCache.NONFINITE_VALUE;
+                        assertTrue(failure.getMessage().contains(String.format("codes 0x%08x, first index 1,", codes)), failure.getMessage());
+                    }
                 }
             }
         }

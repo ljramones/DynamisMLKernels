@@ -33,6 +33,8 @@ Hardware conformance runs one backend at a time (`metal`, `moltenvk`, `lavapipe`
 
 ```sh
 python3 tools/build_gpu_shaders.py --check       # generated shaders match the Slang sources
+python3 tools/build_metal_kernels.py --check     # hand-written Metal kernels match src/main/metal
+python3 tools/check_notices.py                    # third-party notices travel with the derived kernels
 bash .github/scripts/gpu-conformance.sh metal fidelity
 ```
 
@@ -41,3 +43,7 @@ CI runs the portable suite on GitHub-hosted runners and the hardware conformance
 Kernel numerics are contracts for both consumers. ExpressoInference qualifies its Llama 3.1 outputs byte for byte against these kernels. Note any change to results or to performance-relevant routing in the release notes, so consumers re-run their gates before upgrading.
 
 Details: [docs/primitives.md](docs/primitives.md) (GPU kernels) and [docs/cpu-kernels.md](docs/cpu-kernels.md).
+
+## Licence
+
+Apache 2.0 ([LICENSE](LICENSE)). The Metal decode-attention kernels (`dynamis-ml-kernels-gpu/src/main/metal`) are derived from llama.cpp under the MIT licence; its notice is in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), which ships in every jar's `META-INF` and in the release bundle.

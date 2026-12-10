@@ -16,6 +16,11 @@ expected[extra] = expected["GpuLossTest.specialRowsMatch"]
 special = "GpuNnTwinsTest.pointwiseSpecialValues"
 # Four alias layouts on each of the reference and hardware backends in this job.
 expected[special] = 8
+# Added in Phase 2a W2, not moved from Vectrix: the GPU reciprocal on C2.4's normalization range, as one more
+# matchesReproducibleMath function and an exhaustive method, each on the reference and the hardware backend.
+expected["ReproducibleMathGpuTest.matchesReproducibleMath"] += 2
+reciprocal = "ReproducibleMathGpuTest.reciprocalIsCorrectlyRoundedOnTheAttentionRange"
+expected[reciprocal] = 2
 classes = {key.split(".")[0] for key in expected}
 observed = Counter()
 skips = []
@@ -37,5 +42,6 @@ expected_skips = baseline.get("skips", {}).get(backend, [])
 if observed != expected or sorted(skips) != expected_skips or failures:
     raise SystemExit(f"{backend}: missing {expected - observed}, extra {observed - expected}, "
                      f"skips {skips} expected {expected_skips}, failures {failures}")
-print(f"{backend}: 3ae211f {sum(baseline['methods'].values())} + {observed[extra]} invalid-target + {observed[special]} binary32 special-value cases "
+print(f"{backend}: 3ae211f {sum(baseline['methods'].values())} + {observed[extra]} invalid-target + {observed[special]} binary32 special-value"
+      f" + {observed[reciprocal] + 2} reciprocal cases "
       f"= {observed.total()} total, {observed.total()-len(skips)} passed, {len(skips)} skipped")
