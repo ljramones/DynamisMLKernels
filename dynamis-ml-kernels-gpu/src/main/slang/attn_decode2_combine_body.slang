@@ -13,8 +13,8 @@
 [[vk::push_constant]] ConstantBuffer<Decode2Params> p;
 
 static const uint THREADS = 128;
-static const uint PMAX = 32;      // C2.4's table gives at most 32 partitions
-static const uint DEPTH = 6;      // binary-counter stack: log2(PMAX) + 1
+static const uint PMAX = 128;     // C2.4's table gives at most 32 partitions; 128 allows measuring other tables
+static const uint DEPTH = 8;      // binary-counter stack: log2(PMAX) + 1
 static const uint D2 = DMAX / 2;
 
 groupshared float pm[PMAX];       // the partitions' m and l
@@ -29,7 +29,7 @@ groupshared float denominator;
 void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     uint t = local.x, row = group.x, head = group.y;
-    uint n = decode2Keys(p, row), size = decode2PartSize(n), parts = (n + size - 1) / size;
+    uint n = decode2Keys(p, row), size = decode2PartSize(p, n), parts = (n + size - 1) / size;
     float negInf = asfloat(0xFF800000u);
     if (t < parts)
     {

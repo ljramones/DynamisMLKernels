@@ -19,6 +19,7 @@ struct Decode2Params
     uint rowCount;
     uint partSize;    // S of that range
     uint partStride;  // partials per (row, query head): the pass's largest partition count
+    uint partShift;   // the size table's shift: S = max(32, 2^(k - partShift)); C2.4 is 4 (a measurement knob for D3)
 };
 
 // Row r's keys n (it attends keys 0 .. n - 1) and its first key under the window
@@ -26,10 +27,10 @@ uint decode2Keys(Decode2Params p, uint row) { return p.keys - p.queries + 1 + ro
 uint decode2WindowStart(Decode2Params p, uint n) { return p.window == 0 || n <= p.window ? 0u : n - p.window; }
 
 // C2.4's partition size: max(32, 2^(k - 4)) for n in [2^k, 2^(k+1))
-uint decode2PartSize(uint n)
+uint decode2PartSize(Decode2Params p, uint n)
 {
     uint k = firstbithigh(n);
-    return k >= 9 ? 1u << (k - 4) : 32u;
+    return k >= 5 + p.partShift ? 1u << (k - p.partShift) : 32u;
 }
 
 // D1's lane tree over 32 lane sums: strides 16, 8, 4, 2, 1, lane t taking lane t + w

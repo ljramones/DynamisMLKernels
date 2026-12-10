@@ -18,6 +18,7 @@ struct Decode2Params_0
     uint rowCount_0;
     uint partSize_0;
     uint partStride_0;
+    uint partShift_0;
 };
 
 uint decode2Keys_0(const Decode2Params_0 constant* p_0, uint row_0)
@@ -44,24 +45,25 @@ uint firstbithigh_0(uint value_0)
     return 31U - _S2;
 }
 
-uint decode2PartSize_0(uint n_0)
+uint decode2PartSize_0(const Decode2Params_0 constant* p_1, uint n_0)
 {
     uint k_0 = firstbithigh_0(n_0);
-    uint _S3;
-    if(k_0 >= 9U)
+    uint _S3 = p_1->partShift_0;
+    uint _S4;
+    if(k_0 >= (5U + p_1->partShift_0))
     {
-        _S3 = 1U << (k_0 - 4U);
+        _S4 = 1U << (k_0 - _S3);
     }
     else
     {
-        _S3 = 32U;
+        _S4 = 32U;
     }
-    return _S3;
+    return _S4;
 }
 
-uint decode2Partial_0(const Decode2Params_0 constant* p_1, uint row_1, uint head_0, uint part_0)
+uint decode2Partial_0(const Decode2Params_0 constant* p_2, uint row_1, uint head_0, uint part_0)
 {
-    return (row_1 * p_1->heads_0 + head_0) * p_1->partStride_0 + part_0;
+    return (row_1 * p_2->heads_0 + head_0) * p_2->partStride_0 + part_0;
 }
 
 constant uint fc_REPRODUCIBLE_MATH_0 [[function_constant(2)]];
@@ -72,37 +74,37 @@ float jmax_0(float a_0, float b_0)
     {
         return a_0;
     }
-    bool _S4;
+    bool _S5;
     if(a_0 == 0.0)
     {
-        _S4 = b_0 == 0.0;
+        _S5 = b_0 == 0.0;
     }
     else
     {
-        _S4 = false;
+        _S5 = false;
     }
-    if(_S4)
+    if(_S5)
     {
-        _S4 = (as_type<uint>((a_0))) == 2147483648U;
+        _S5 = (as_type<uint>((a_0))) == 2147483648U;
     }
     else
     {
-        _S4 = false;
+        _S5 = false;
     }
-    if(_S4)
+    if(_S5)
     {
         return b_0;
     }
-    float _S5;
+    float _S6;
     if(a_0 >= b_0)
     {
-        _S5 = a_0;
+        _S6 = a_0;
     }
     else
     {
-        _S5 = b_0;
+        _S6 = b_0;
     }
-    return _S5;
+    return _S6;
 }
 
 float jmin_0(float a_1, float b_1)
@@ -111,37 +113,37 @@ float jmin_0(float a_1, float b_1)
     {
         return a_1;
     }
-    bool _S6;
+    bool _S7;
     if(a_1 == 0.0)
     {
-        _S6 = b_1 == 0.0;
+        _S7 = b_1 == 0.0;
     }
     else
     {
-        _S6 = false;
+        _S7 = false;
     }
-    if(_S6)
+    if(_S7)
     {
-        _S6 = (as_type<uint>((b_1))) == 2147483648U;
+        _S7 = (as_type<uint>((b_1))) == 2147483648U;
     }
     else
     {
-        _S6 = false;
+        _S7 = false;
     }
-    if(_S6)
+    if(_S7)
     {
         return b_1;
     }
-    float _S7;
+    float _S8;
     if(a_1 <= b_1)
     {
-        _S7 = a_1;
+        _S8 = a_1;
     }
     else
     {
-        _S7 = b_1;
+        _S8 = b_1;
     }
-    return _S7;
+    return _S8;
 }
 
 float reproducibleExp_0(float x_0)
@@ -156,21 +158,21 @@ float reproducibleExp_0(float x_0)
 
 float attentionExp_0(float x_1)
 {
-    float _S8;
+    float _S9;
     if(REPRODUCIBLE_MATH_0 != 0U)
     {
-        _S8 = reproducibleExp_0(x_1);
+        _S9 = reproducibleExp_0(x_1);
     }
     else
     {
-        _S8 = exp(x_1);
+        _S9 = exp(x_1);
     }
-    return _S8;
+    return _S9;
 }
 
-uint decode2AccBase_0(const Decode2Params_0 constant* p_2)
+uint decode2AccBase_0(const Decode2Params_0 constant* p_3)
 {
-    return 2U * p_2->queries_0 * p_2->heads_0 * p_2->partStride_0;
+    return 2U * p_3->queries_0 * p_3->heads_0 * p_3->partStride_0;
 }
 
 uint qF32ToF16_0(float f_0)
@@ -182,7 +184,7 @@ uint qF32ToF16_0(float f_0)
     uint h_0;
     if(e_0 == 255U)
     {
-        uint _S9 = sign_0 | 31744U;
+        uint _S10 = sign_0 | 31744U;
         if(mant_0 != 0U)
         {
             h_0 = 512U | (mant_0 >> 13U);
@@ -191,14 +193,14 @@ uint qF32ToF16_0(float f_0)
         {
             h_0 = 0U;
         }
-        return _S9 | h_0;
+        return _S10 | h_0;
     }
     int exp_0 = int(e_0) - int(112);
     if(exp_0 >= int(31))
     {
         return sign_0 | 31744U;
     }
-    bool _S10;
+    bool _S11;
     if(exp_0 <= int(0))
     {
         if(exp_0 < int(-10))
@@ -212,20 +214,20 @@ uint qF32ToF16_0(float f_0)
         uint halfway_0 = 1U << (shift_0 - 1U);
         if(rem_0 > halfway_0)
         {
-            _S10 = true;
+            _S11 = true;
         }
         else
         {
             if(rem_0 == halfway_0)
             {
-                _S10 = (h_1 & 1U) != 0U;
+                _S11 = (h_1 & 1U) != 0U;
             }
             else
             {
-                _S10 = false;
+                _S11 = false;
             }
         }
-        if(_S10)
+        if(_S11)
         {
             h_0 = h_1 + 1U;
         }
@@ -239,20 +241,20 @@ uint qF32ToF16_0(float f_0)
     uint rem_1 = mant_0 & 8191U;
     if(rem_1 > 4096U)
     {
-        _S10 = true;
+        _S11 = true;
     }
     else
     {
         if(rem_1 == 4096U)
         {
-            _S10 = (h_2 & 1U) != 0U;
+            _S11 = (h_2 & 1U) != 0U;
         }
         else
         {
-            _S10 = false;
+            _S11 = false;
         }
     }
-    if(_S10)
+    if(_S11)
     {
         h_0 = h_2 + 1U;
     }
@@ -270,30 +272,30 @@ uint attnPack_0(float lo_0, float hi_0)
 
 struct KernelContext_0
 {
-    Decode2Params_0 constant* p_3;
+    Decode2Params_0 constant* p_4;
     float device* partials_0;
     uint device* o_0;
-    array<float, int(32)> threadgroup* pm_0;
-    array<float, int(32)> threadgroup* pl_0;
-    array<float, int(32)> threadgroup* cw_0;
-    array<uint, int(32)> threadgroup* ci_0;
+    array<float, int(128)> threadgroup* pm_0;
+    array<float, int(128)> threadgroup* pl_0;
+    array<float, int(128)> threadgroup* cw_0;
+    array<uint, int(128)> threadgroup* ci_0;
     uint threadgroup* live_0;
     float threadgroup* denominator_0;
 };
 
-[[kernel]] void attn_decode2_combine_256(uint3 group_0 [[threadgroup_position_in_grid]], uint3 local_0 [[thread_position_in_threadgroup]], Decode2Params_0 constant* p_4 [[buffer(2)]], float device* partials_1 [[buffer(0)]], uint device* o_1 [[buffer(1)]])
+[[kernel]] void attn_decode2_combine_256(uint3 group_0 [[threadgroup_position_in_grid]], uint3 local_0 [[thread_position_in_threadgroup]], Decode2Params_0 constant* p_5 [[buffer(2)]], float device* partials_1 [[buffer(0)]], uint device* o_1 [[buffer(1)]])
 {
     thread KernelContext_0 kernelContext_0;
-    (&kernelContext_0)->p_3 = p_4;
+    (&kernelContext_0)->p_4 = p_5;
     (&kernelContext_0)->partials_0 = partials_1;
     (&kernelContext_0)->o_0 = o_1;
-    threadgroup array<float, int(32)> pm_1;
+    threadgroup array<float, int(128)> pm_1;
     (&kernelContext_0)->pm_0 = &pm_1;
-    threadgroup array<float, int(32)> pl_1;
+    threadgroup array<float, int(128)> pl_1;
     (&kernelContext_0)->pl_0 = &pl_1;
-    threadgroup array<float, int(32)> cw_1;
+    threadgroup array<float, int(128)> cw_1;
     (&kernelContext_0)->cw_0 = &cw_1;
-    threadgroup array<uint, int(32)> ci_1;
+    threadgroup array<uint, int(128)> ci_1;
     (&kernelContext_0)->ci_0 = &ci_1;
     threadgroup uint live_1;
     (&kernelContext_0)->live_0 = &live_1;
@@ -302,21 +304,21 @@ struct KernelContext_0
     uint t_0 = local_0.x;
     uint row_2 = group_0.x;
     uint head_1 = group_0.y;
-    uint _S11 = decode2Keys_0(p_4, row_2);
-    uint size_0 = decode2PartSize_0(_S11);
-    uint parts_0 = (_S11 + size_0 - 1U) / size_0;
+    uint _S12 = decode2Keys_0(p_5, row_2);
+    uint _S13 = decode2PartSize_0(p_5, _S12);
+    uint parts_0 = (_S12 + _S13 - 1U) / _S13;
     float negInf_0 = (as_type<float>((4286578688U)));
     if(t_0 < parts_0)
     {
-        uint _S12 = decode2Partial_0((&kernelContext_0)->p_3, row_2, head_1, t_0);
-        uint _S13 = 2U * _S12;
-        (*(&kernelContext_0)->pm_0)[t_0] = *((&kernelContext_0)->partials_0+_S13);
-        (*(&kernelContext_0)->pl_0)[t_0] = *((&kernelContext_0)->partials_0+(_S13 + 1U));
+        uint _S14 = decode2Partial_0((&kernelContext_0)->p_4, row_2, head_1, t_0);
+        uint _S15 = 2U * _S14;
+        (*(&kernelContext_0)->pm_0)[t_0] = *((&kernelContext_0)->partials_0+_S15);
+        (*(&kernelContext_0)->pl_0)[t_0] = *((&kernelContext_0)->partials_0+(_S15 + 1U));
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     uint j_0;
     uint depth_0;
-    bool _S14;
+    bool _S16;
     if(t_0 == 0U)
     {
         float top_0 = negInf_0;
@@ -330,13 +332,13 @@ struct KernelContext_0
             {
                 break;
             }
-            float _S15 = max(top_0, (*(&kernelContext_0)->pm_0)[j_0]);
-            uint _S16 = j_0 + 1U;
-            top_0 = _S15;
-            j_0 = _S16;
+            float _S17 = max(top_0, (*(&kernelContext_0)->pm_0)[j_0]);
+            uint _S18 = j_0 + 1U;
+            top_0 = _S17;
+            j_0 = _S18;
         }
-        thread array<float, int(6)> sl_0;
-        thread array<uint, int(6)> sc_0;
+        thread array<float, int(8)> sl_0;
+        thread array<uint, int(8)> sc_0;
         j_0 = 0U;
         uint count_0 = 0U;
         depth_0 = 0U;
@@ -357,7 +359,7 @@ struct KernelContext_0
             float w_0 = attentionExp_0((*(&kernelContext_0)->pm_0)[j_0] - top_0);
             (*(&kernelContext_0)->cw_0)[count_0] = w_0;
             (*(&kernelContext_0)->ci_0)[count_0] = j_0;
-            uint _S17 = count_0 + 1U;
+            uint _S19 = count_0 + 1U;
             sl_0[depth_0] = (*(&kernelContext_0)->pl_0)[j_0] * w_0;
             sc_0[depth_0] = 1U;
             uint depth_1 = depth_0 + 1U;
@@ -365,26 +367,26 @@ struct KernelContext_0
             {
                 if(depth_1 >= 2U)
                 {
-                    _S14 = (sc_0[depth_1 - 1U]) == sc_0[depth_1 - 2U];
+                    _S16 = (sc_0[depth_1 - 1U]) == sc_0[depth_1 - 2U];
                 }
                 else
                 {
-                    _S14 = false;
+                    _S16 = false;
                 }
-                if(_S14)
+                if(_S16)
                 {
                 }
                 else
                 {
                     break;
                 }
-                uint _S18 = depth_1 - 2U;
-                uint _S19 = depth_1 - 1U;
-                sl_0[_S18] = sl_0[_S18] + sl_0[_S19];
-                sc_0[_S18] = sc_0[_S18] * 2U;
-                depth_1 = _S19;
+                uint _S20 = depth_1 - 2U;
+                uint _S21 = depth_1 - 1U;
+                sl_0[_S20] = sl_0[_S20] + sl_0[_S21];
+                sc_0[_S20] = sc_0[_S20] * 2U;
+                depth_1 = _S21;
             }
-            count_0 = _S17;
+            count_0 = _S19;
             depth_0 = depth_1;
             j_0 = j_0 + 1U;
         }
@@ -397,11 +399,11 @@ struct KernelContext_0
             {
                 break;
             }
-            uint _S20 = depth_0 - 2U;
-            uint _S21 = depth_0 - 1U;
-            sl_0[_S20] = sl_0[_S20] + sl_0[_S21];
-            sc_0[_S20] = sc_0[_S20] + sc_0[_S21];
-            depth_0 = _S21;
+            uint _S22 = depth_0 - 2U;
+            uint _S23 = depth_0 - 1U;
+            sl_0[_S22] = sl_0[_S22] + sl_0[_S23];
+            sc_0[_S22] = sc_0[_S22] + sc_0[_S23];
+            depth_0 = _S23;
         }
         *(&kernelContext_0)->live_0 = count_0;
         if(count_0 == 0U)
@@ -419,17 +421,17 @@ struct KernelContext_0
     {
         return;
     }
-    uint threadgroup* _S22 = (&kernelContext_0)->live_0;
-    uint count_1 = *_S22;
-    uint out_0 = (head_1 * (&kernelContext_0)->p_3->queries_0 + row_2) * 128U + t_0;
-    if((*_S22) == 0U)
+    uint threadgroup* _S24 = (&kernelContext_0)->live_0;
+    uint count_1 = *_S24;
+    uint out_0 = (head_1 * (&kernelContext_0)->p_4->queries_0 + row_2) * 128U + t_0;
+    if((*_S24) == 0U)
     {
         *((&kernelContext_0)->o_0+out_0) = 0U;
         return;
     }
-    uint _S23 = decode2AccBase_0((&kernelContext_0)->p_3);
-    thread array<float2, int(6)> sa_0;
-    thread array<uint, int(6)> sc_1;
+    uint _S25 = decode2AccBase_0((&kernelContext_0)->p_4);
+    thread array<float2, int(8)> sa_0;
+    thread array<uint, int(8)> sc_1;
     j_0 = 0U;
     depth_0 = 0U;
     for(;;)
@@ -441,8 +443,8 @@ struct KernelContext_0
         {
             break;
         }
-        uint _S24 = decode2Partial_0((&kernelContext_0)->p_3, row_2, head_1, (*(&kernelContext_0)->ci_0)[j_0]);
-        uint base_0 = _S23 + _S24 * 256U + 2U * t_0;
+        uint _S26 = decode2Partial_0((&kernelContext_0)->p_4, row_2, head_1, (*(&kernelContext_0)->ci_0)[j_0]);
+        uint base_0 = _S25 + _S26 * 256U + 2U * t_0;
         sa_0[depth_0] = float2(*((&kernelContext_0)->partials_0+base_0) * (*(&kernelContext_0)->cw_0)[j_0], *((&kernelContext_0)->partials_0+(base_0 + 1U)) * (*(&kernelContext_0)->cw_0)[j_0]);
         sc_1[depth_0] = 1U;
         depth_0 = depth_0 + 1U;
@@ -450,24 +452,24 @@ struct KernelContext_0
         {
             if(depth_0 >= 2U)
             {
-                _S14 = (sc_1[depth_0 - 1U]) == sc_1[depth_0 - 2U];
+                _S16 = (sc_1[depth_0 - 1U]) == sc_1[depth_0 - 2U];
             }
             else
             {
-                _S14 = false;
+                _S16 = false;
             }
-            if(_S14)
+            if(_S16)
             {
             }
             else
             {
                 break;
             }
-            uint _S25 = depth_0 - 2U;
-            uint _S26 = depth_0 - 1U;
-            sa_0[_S25] = sa_0[_S25] + sa_0[_S26];
-            sc_1[_S25] = sc_1[_S25] * 2U;
-            depth_0 = _S26;
+            uint _S27 = depth_0 - 2U;
+            uint _S28 = depth_0 - 1U;
+            sa_0[_S27] = sa_0[_S27] + sa_0[_S28];
+            sc_1[_S27] = sc_1[_S27] * 2U;
+            depth_0 = _S28;
         }
         j_0 = j_0 + 1U;
     }
@@ -480,14 +482,14 @@ struct KernelContext_0
         {
             break;
         }
-        uint _S27 = depth_0 - 2U;
-        uint _S28 = depth_0 - 1U;
-        sa_0[_S27] = sa_0[_S27] + sa_0[_S28];
-        sc_1[_S27] = sc_1[_S27] + sc_1[_S28];
-        depth_0 = _S28;
+        uint _S29 = depth_0 - 2U;
+        uint _S30 = depth_0 - 1U;
+        sa_0[_S29] = sa_0[_S29] + sa_0[_S30];
+        sc_1[_S29] = sc_1[_S29] + sc_1[_S30];
+        depth_0 = _S30;
     }
-    float threadgroup* _S29 = (&kernelContext_0)->denominator_0;
-    *((&kernelContext_0)->o_0+out_0) = attnPack_0(sa_0[int(0)].x / *_S29, sa_0[int(0)].y / *_S29);
+    float threadgroup* _S31 = (&kernelContext_0)->denominator_0;
+    *((&kernelContext_0)->o_0+out_0) = attnPack_0(sa_0[int(0)].x / *_S31, sa_0[int(0)].y / *_S31);
     return;
 }
 

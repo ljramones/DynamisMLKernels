@@ -18,6 +18,7 @@ struct Decode2Params_0
     uint rowCount_0;
     uint partSize_0;
     uint partStride_0;
+    uint partShift_0;
 };
 
 uint decode2Keys_0(const Decode2Params_0 constant* p_0, uint row_0)

@@ -68,6 +68,10 @@ public final class DecodeAttention implements AutoCloseable {
     /**
      * The kernel mapping, outside the contract (every mapping computes the same order, so the same bits):
      * <ul>
+     *   <li>{@code SPLIT} (a test mapping; measured 2.9-17x slower than today's paths, 2026-12-09): per batch, scores by
+     *       SIMD groups holding at most 4 query vectors each against a share of the keys (K straight from memory; only
+     *       scores in group memory); per-vector max and weights in-SIMD; one thread per (vector, dimension pair)
+     *       accumulator reading V in key order;
      *   <li>{@code STAGED} (the default where 32-wide subgroups with shuffle and arithmetic exist, D 64 or 128): K and
      *       V batches staged once per group in group memory, a SIMD group per vector;
      *   <li>{@code REGISTER}: query vectors in registers, four per SIMD group; K and V read straight from memory, no
@@ -76,7 +80,7 @@ public final class DecodeAttention implements AutoCloseable {
      *   <li>{@code PORTABLE}: every device.
      * </ul>
      */
-    enum Mapping { REGISTER, STAGED, PORTABLE }
+    enum Mapping { SPLIT, STAGED, REGISTER, PORTABLE }
     /** Test knob: a mapping to use where it runs, instead of the default. */
     static volatile Mapping forceMapping = null;
     private static final List<Access> ATTEND = List.of(Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ);
@@ -140,6 +144,7 @@ public final class DecodeAttention implements AutoCloseable {
                 byte[] params = params(block, heads, kvHeads, queries, keys, d, scale, c.pageSize(), window, first, count, size, stride);
                 int vectors = count * hpk;
                 var pipeline = switch (mapping) {
+                    case SPLIT -> splitAttend(d, vectors <= 32 ? 256 : 512);
                     case REGISTER -> registerAttend(d, vectors <= 4 ? 32 : vectors <= 16 ? 128 : vectors <= 32 ? 256 : 512);
                     case STAGED -> simdAttend(d, vectors <= 4 ? 128 : 512, vectors <= 16 ? 1 : 4);
                     case PORTABLE -> attend(d, vectors <= 4 ? 4 : VMAX);
@@ -159,7 +164,7 @@ public final class DecodeAttention implements AutoCloseable {
             int window, int rowFirst, int rowCount, int partSize, int partStride) {
         return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys).u32("headDim", d)
                 .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).u32("rowCount", rowCount)
-                .u32("partSize", partSize).u32("partStride", partStride).bytes();
+                .u32("partSize", partSize).u32("partStride", partStride).u32("partShift", partitionShift).bytes();
     }
 
     private GpuComputePipeline attend(int d, int tier) {
@@ -172,6 +177,13 @@ public final class DecodeAttention implements AutoCloseable {
         return pipelines.computeIfAbsent(name + "/" + perSimd, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
                 Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
                 Map.of("VPS", perSimd, "REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
+    }
+
+    private GpuComputePipeline splitAttend(int d, int threads) {
+        String name = "attn_decode2p_" + d + "_" + threads;
+        return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
+                Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
+                Map.of("REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
     }
 
     private GpuComputePipeline registerAttend(int d, int threads) {
@@ -195,9 +207,12 @@ public final class DecodeAttention implements AutoCloseable {
     /** The partition size for a row with {@code keys} keys: {@code max(32, 2^(k-4))} for keys in [2^k, 2^(k+1)). */
     public static int partitionSize(int keys) {
         if (keys < 1) throw new IllegalArgumentException("a row attends at least one key: " + keys);
-        int k = 31 - Integer.numberOfLeadingZeros(keys);
-        return Math.max(BATCH, k >= 4 ? 1 << (k - 4) : 1);
+        int k = 31 - Integer.numberOfLeadingZeros(keys), shift = partitionShift;
+        return Math.max(BATCH, k >= shift ? 1 << (k - shift) : 1);
     }
+
+    /** Measurement knob for decision W2-D3 only: the size table's shift (C2.4: 4, so 16 to 32 partitions). */
+    static volatile int partitionShift = 4;
 
     /** The partition count for a row with {@code keys} keys: ⌈keys / partitionSize(keys)⌉. */
     public static int partitions(int keys) {
