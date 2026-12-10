@@ -1,8 +1,8 @@
 // TPC threads per output, in the SKINNY order (contract v2 C2.1): unit u goes to accumulator u % 16, each accumulator
-// takes its units in order, then a fixed FP32 tree at strides 8, 4, 2, 1. TPC = 16 holds one accumulator per thread;
-// TPC = 8 holds accumulators t and t + 8 in thread t and adds them first (the stride-8 step). TPC = 32 (paired) holds
+// takes its units in order, then a fixed FP32 tree at strides 8, 4, 2, 1. TPC = 32 (paired, the default) holds
 // accumulator t in thread t < 16: threads t and t + 16 compute the terms of units b + t and b + t + 16 of each step of
-// 32 units, and thread t adds both in unit order (0.1.x's loads). Same bits in every mapping.
+// 32 units, and thread t adds both in unit order (0.1.x's loads). TPC = 16 holds one accumulator per thread. Same bits
+// in either mapping.
 // Down adds the FP16 residual. K/V write the plain FP16 projection result.
 #if defined(KV_PROJECTION) && FORMAT == 4
 [[vk::binding(0,0)]] StructuredBuffer<uint> activations;
@@ -32,11 +32,9 @@ static const uint K = 14336, N = 4096, UNITS = K / 32;
 #endif
 static const uint LOW_BYTES = N * K / 2;
 static const uint PARAM_BYTES_AT = LOW_BYTES + (FORMAT == 6 ? N * K / 4 : 0);
-static const uint SIMD_WIDTH = 32, GROUP_THREADS = 64, ACCUMULATORS = 16;
-// Threads per output: 16, 8 or 32 (paired); result-preserving, chosen by speed
+static const uint SIMD_WIDTH = 32, GROUP_THREADS = 64;
+// Threads per output: 32 (paired) or 16; result-preserving
 [vk::constant_id(4)] const uint TPC = 16;
-// TPC = 32 only: 1 shuffles a step's terms at the start of the next step and adds them at its end (same order)
-[vk::constant_id(5)] const uint PIPE = 0;
 
 float readHalf(uint x) { return f16tof32(x & 65535); }
 
@@ -133,12 +131,9 @@ void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     if (group.x >= N / (GROUP_THREADS / TPC) || group.y != 0 || group.z != 0) return;
     uint lane = thread.x % TPC;
     uint row = group.x * (GROUP_THREADS / TPC) + thread.x / TPC;
-    // acc is accumulator `lane`; acc8 (TPC = 8 only) accumulator lane + 8
-    float acc = 0.0f, acc8 = 0.0f;
-    bool pipelined = TPC == 32 && PIPE != 0;
-    float2 prev = 0.0f, other = 0.0f;
+    // Accumulator `lane` (TPC = 32: thread lane < 16 only)
+    float acc = 0.0f;
     for (uint unit=lane; unit<UNITS; unit+=TPC) {
-        if (pipelined && unit >= TPC) other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
 #if defined(KV_PROJECTION) && FORMAT == 4
         uint4 a0 = activationWords(4*unit), a1 = activationWords(4*unit+1), a2 = activationWords(4*unit+2), a3 = activationWords(4*unit+3);
 #else
@@ -152,31 +147,20 @@ void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         sumA = activationSum8(a3, sumA);
 #endif
         float2 t = unitTerms(row, unit, a0, a1, a2, a3, sumA);
-        if (pipelined) {
-            if (unit >= TPC && lane < 16) acc = addUnit(addUnit(acc, prev), other);
-            prev = t;
-        }
-        else if (TPC == 32) {
+        if (TPC == 32) {
             // UNITS is a multiple of 32: every thread has a unit at every step
             float2 other = float2(WaveReadLaneAt(t.x, (lane + 16) & 31), WaveReadLaneAt(t.y, (lane + 16) & 31));
             if (lane < 16) acc = addUnit(addUnit(acc, t), other);
         }
-        else if ((unit % ACCUMULATORS) >= TPC) acc8 = addUnit(acc8, t);
         else acc = addUnit(acc, t);
     }
-    if (pipelined) {
-        other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
-        if (lane < 16) acc = addUnit(addUnit(acc, prev), other);
-    }
-    // The tree over the 16 accumulators; thread t < w ends each step with its node (threads past it hold values that
-    // are never read)
-    uint holders = TPC == 32 ? 16 : TPC;
+    // The tree over the 16 accumulators (threads lane < 16); thread t < w ends each step with its node (threads past
+    // it hold values that are never read)
     uint base = (thread.x & (SIMD_WIDTH - 1)) - lane;
-    if (TPC == 8) acc = acc + acc8;
-    else acc = acc + WaveReadLaneAt(acc, base + ((lane + 8) & 15));
-    acc = acc + WaveReadLaneAt(acc, base + ((lane + 4) % holders));
-    acc = acc + WaveReadLaneAt(acc, base + ((lane + 2) % holders));
-    acc = acc + WaveReadLaneAt(acc, base + ((lane + 1) % holders));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 8) & 15));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 4) & 15));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 2) & 15));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 1) & 15));
     if (lane == 0) {
 #if defined(KV_PROJECTION)
         output[row] = half(acc);

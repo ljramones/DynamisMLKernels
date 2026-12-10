@@ -49,7 +49,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * {@code EMU_L16} is contract v2's C2.1 order (16 accumulators).
  * <p>
  * {@link #kernelsEqualContractOrder} checks every C2.1 kernel against {@code EMU_L16} bit for bit on the same operands,
- * in every thread mapping (16 threads per output; 8 with two accumulators each; 32, paired): SKINNY at FP32 output for m = 16,
+ * in every thread mapping the device supports (16 threads per output; 32, paired): SKINNY at FP32 output for m = 16,
  * 4 and 1; the fixed packed K/V and down kernels at FP16 output; the fused up/gate kernel against the separate SKINNY
  * up and SwiGLU gate it replaces.
  * <p>
@@ -95,7 +95,7 @@ class QuantizedOrderCheckProbe {
             float[][] skinny = null;
             for (var order : orders) {
                 float[][] got = order.startsWith("EMU_L")
-                        ? emulate(w, g.packed(), g.rows(), Integer.parseInt(order.substring(5).replace("P", "")), order.endsWith("P"))
+                        ? C21Emulation.emulate(w, g.packed(), g.rows(), Integer.parseInt(order.substring(5).replace("P", "")), order.endsWith("P"))
                         : run(QuantizedGemm.Algorithm.valueOf(order), w, g.packed(), g.rows());
                 if (order.equals("SKINNY")) skinny = got;
                 if (order.equals("EMU_L16") && skinny != null)
@@ -141,18 +141,12 @@ class QuantizedOrderCheckProbe {
         var groups = read(Path.of(System.getProperty("phase2a.operands")));
         var report = new StringBuilder("# C2.1 kernels against EMU_L16\n\n| Weight | Kernel | Threads per output | Outputs | Differing |\n|---|---|---:|---:|---:|\n");
         long differing = 0;
-        int saved = QuantizedGemm.skinnyThreads, savedPacked = QuantizedGemm.packedThreads, savedFused = QuantizedGemm.fusedThreads;
-        boolean savedPipe = QuantizedGemm.pairedPipelined;
+        int saved = QuantizedGemm.threadsOverride;
         try {
             Map<String, float[][]> emulated = new LinkedHashMap<>();
-            for (var g : groups) emulated.put(g.name(), emulate(g.matrix(), g.packed(), g.rows(), 16, false));
-            // 16, 8, 32 (paired), and 33 standing for 32 paired with the pipelined shuffle
-            for (int mapping : new int[] {16, 8, 32, 33}) {
-                int threads = Math.min(mapping, 32);
-                QuantizedGemm.pairedPipelined = mapping == 33;
-                QuantizedGemm.skinnyThreads = threads;
-                QuantizedGemm.packedThreads = threads;
-                QuantizedGemm.fusedThreads = threads;
+            for (var g : groups) emulated.put(g.name(), C21Emulation.emulate(g.matrix(), g.packed(), g.rows(), 16, false));
+            for (int mapping : QuantizedGemm.pairedFits(device.capabilities()) ? new int[] {16, 32} : new int[] {16}) {
+                QuantizedGemm.threadsOverride = mapping;
                 for (var g : groups) {
                     var w = g.matrix();
                     float[][] want = emulated.get(g.name());
@@ -193,10 +187,7 @@ class QuantizedOrderCheckProbe {
                 System.out.println("mapping " + label(mapping) + ": " + differing + " differing so far");
             }
         } finally {
-            QuantizedGemm.skinnyThreads = saved;
-            QuantizedGemm.packedThreads = savedPacked;
-            QuantizedGemm.fusedThreads = savedFused;
-            QuantizedGemm.pairedPipelined = savedPipe;
+            QuantizedGemm.threadsOverride = saved;
         }
         report.append("\nTotal differing: ").append(differing).append('\n');
         Path out = Path.of("target/order-check");
@@ -206,7 +197,7 @@ class QuantizedOrderCheckProbe {
         org.junit.jupiter.api.Assertions.assertEquals(0, differing, "every C2.1 kernel must equal EMU_L16 bit for bit");
     }
 
-    static String label(int mapping) { return mapping == 33 ? "32 paired, pipelined" : mapping == 32 ? "32 paired" : mapping + " x " + 16 / mapping; }
+    static String label(int mapping) { return mapping == 32 ? "32 paired" : "16 x 1"; }
 
     static long differing(float[][] got, float[][] want, int firstRow) {
         long bad = 0;
@@ -260,81 +251,6 @@ class QuantizedOrderCheckProbe {
         var b = ByteBuffer.allocate(2 * values.length).order(ByteOrder.LITTLE_ENDIAN);
         for (short v : values) b.putShort(v);
         return b.array();
-    }
-
-    /** FP32 emulation of an L-lane quantized GEMV order (see the class comment); rows x n outputs. */
-    static float[][] emulate(QuantizedMatrix w, byte[] packed, short[][] rows, int lanes, boolean pairwise) {
-        int n = w.rows(), k = w.cols(), m = rows.length, units = k / 32;
-        var format = w.format();
-        if (format != Format.Q4K && format != Format.Q6K) throw new IllegalArgumentException("emulation covers Q4K and Q6K: " + format);
-        float[][] a = new float[m][k];
-        for (int i = 0; i < m; i++) for (int q = 0; q < k; q++) a[i][q] = Float.float16ToFloat(rows[i][q]);
-        float[][] out = new float[m][n];
-        IntStream.range(0, n).parallel().forEach(j -> {
-            float[] codes = new float[k];
-            for (int q = 0; q < k; q++) codes[q] = w.code(packed, j, q);
-            float[] d0 = new float[units], d1 = new float[units];
-            for (int u = 0; u < units; u++) {
-                float[] first = w.subBlockScale(packed, j, u * 32);
-                if (format == Format.Q6K) { d0[u] = first[0]; d1[u] = w.subBlockScale(packed, j, u * 32 + 16)[0]; }
-                else { d0[u] = first[0]; d1[u] = first[1]; }
-            }
-            float[] acc = new float[lanes];
-            for (int i = 0; i < m; i++) {
-                Arrays.fill(acc, 0f);
-                float[] ai = a[i];
-                for (int u = 0; u < units; u++) {
-                    int base = u * 32;
-                    float term;
-                    if (format == Format.Q6K) {
-                        float s = sum(ai, codes, base, 16, pairwise), s2 = sum(ai, codes, base + 16, 16, pairwise);
-                        float t0 = d0[u] * s, t1 = d1[u] * s2;
-                        acc[u % lanes] = (acc[u % lanes] + t0) + t1;
-                        continue;
-                    }
-                    float s = sum(ai, codes, base, 32, pairwise), sumA = sumA(ai, base, pairwise);
-                    float ds = d0[u] * s, ms = d1[u] * sumA;
-                    term = ds - ms;
-                    acc[u % lanes] = acc[u % lanes] + term;
-                }
-                for (int width = lanes / 2; width > 0; width /= 2)
-                    for (int t = 0; t < width; t++) acc[t] = acc[t] + acc[t + width];
-                out[i][j] = acc[0];
-            }
-        });
-        return out;
-    }
-
-    /** Σ a q over [base, base + len): one fma chain, or partials of 8 combined pairwise in a fixed tree. */
-    static float sum(float[] a, float[] q, int base, int len, boolean pairwise) {
-        if (!pairwise) {
-            float s = 0f;
-            for (int t = base; t < base + len; t++) s = Math.fma(a[t], q[t], s);
-            return s;
-        }
-        float[] part = new float[len / 8];
-        for (int p = 0; p < part.length; p++) {
-            float s = 0f;
-            for (int t = base + 8 * p; t < base + 8 * p + 8; t++) s = Math.fma(a[t], q[t], s);
-            part[p] = s;
-        }
-        return part.length == 2 ? part[0] + part[1] : (part[0] + part[1]) + (part[2] + part[3]);
-    }
-
-    /** Σ a over a 32-element unit: in order, or (as {@link #sum}) partials of 8 combined pairwise. */
-    static float sumA(float[] a, int base, boolean pairwise) {
-        if (!pairwise) {
-            float s = 0f;
-            for (int t = base; t < base + 32; t++) s = s + a[t];
-            return s;
-        }
-        float[] part = new float[4];
-        for (int p = 0; p < 4; p++) {
-            float s = 0f;
-            for (int t = base + 8 * p; t < base + 8 * p + 8; t++) s = s + a[t];
-            part[p] = s;
-        }
-        return (part[0] + part[1]) + (part[2] + part[3]);
     }
 
     /** Σ a (D code − M) and Σ |a (D code − M)| in FP64, per row of activations and output column. */

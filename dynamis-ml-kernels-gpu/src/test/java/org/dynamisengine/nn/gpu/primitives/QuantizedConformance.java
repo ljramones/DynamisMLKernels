@@ -168,6 +168,59 @@ abstract class QuantizedConformance {
         return h;
     }
 
+    /** Runs {@code body} once per thread mapping the device has (16, and 32 paired where it fits): mappings give the same bits. */
+    protected void forEachMapping(Runnable body) {
+        int saved = QuantizedGemm.threadsOverride;
+        try {
+            for (int threads : QuantizedGemm.pairedFits(device.capabilities()) ? new int[] {16, 32} : new int[] {16}) {
+                QuantizedGemm.threadsOverride = threads;
+                body.run();
+            }
+        } finally {
+            QuantizedGemm.threadsOverride = saved;
+        }
+    }
+
+    /**
+     * Contract v2 C2.1 in every thread mapping: SKINNY equals the order's CPU twin bit for bit at both k of the 8B
+     * decode projections, in every rows tier (m = 1, 4, 16), on decode-like operands with activation outliers. The
+     * mapping is outside the contract, so this check is what lets a mapping change (per device, or for speed) without
+     * re-qualifying the order.
+     */
+    @Test void skinnyEveryMappingEqualsTheC21Order() {
+        forEachMapping(() -> {
+            var r = new SplittableRandom(2113);
+            for (var format : List.of(Format.Q4K, Format.Q6K)) {
+                for (int k : new int[] {4096, 14336}) {
+                    var w = new QuantizedMatrix(format, 256, 40, k);
+                    byte[] packed = C21Emulation.weights(w, r);
+                    for (int m : new int[] {1, 4, 16}) {
+                        short[] a = new short[m * k];
+                        for (int i = 0; i < m; i++) System.arraycopy(C21Emulation.activations(k, r), 0, a, i * k, k);
+                        var s = GemmF16.Shape.ofTransposedB(m, w.rows(), k, 1, 0);
+                        float[] expect = new float[m * w.rows()];
+                        QuantizedGemm.reference(QuantizedGemm.Algorithm.SKINNY, GemmF16.Elements.fp16(a), w, packed, expect, s,
+                                GemmF16.Epilogue.NONE, null, null, null);
+                        byte[] got, ab = halfBytes(a);
+                        try (var g = QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, GemmF16.Input.FP16, Precision.FP32);
+                             var ga = buffer(ab.length); var gw = buffer(packed.length); var gc = buffer(4L * expect.length);
+                             var e = device.encoder()) {
+                            e.upload(ga, ab).upload(gw, packed);
+                            g.encode(e, ga, w, gw, gc, s);
+                            var rc = e.download(gc);
+                            try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                            got = rc.bytes();
+                        }
+                        var f = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
+                        for (int i = 0; i < expect.length; i++)
+                            assertEquals(Float.floatToRawIntBits(expect[i]), Float.floatToRawIntBits(f.get(i)),
+                                    "threads " + QuantizedGemm.threadsOverride + " " + format + " k=" + k + " m=" + m + " element " + i);
+                    }
+                }
+            }
+        });
+    }
+
     /** Runs {@code g} on {@code s} and checks every element of C against QuantizedGemm.reference, bit for bit. */
     void checkQuantized(QuantizedGemm g, QuantizedMatrix w, GemmF16.Shape s, GemmF16.Epilogue ep, long seed) {
         var r = new SplittableRandom(seed);
@@ -272,7 +325,10 @@ abstract class QuantizedConformance {
         }
     }
 
-    @Test void fusedFfnMatchesDependentSkinnyWithRoundedUp() {
+    /** In every thread mapping the device has. */
+    @Test void fusedFfnMatchesDependentSkinnyWithRoundedUp() { forEachMapping(this::fusedFfnMatchesDependentSkinnyWithRoundedUpInMapping); }
+
+    private void fusedFfnMatchesDependentSkinnyWithRoundedUpInMapping() {
         var w = new QuantizedMatrix(Format.Q4K, 256, 14336, 4096);
         var skinny = QuantizedGemm.Algorithm.SKINNY;
         try (var gemm = QuantizedGemm.create(device, skinny, GemmF16.Input.FP16, Precision.FP16);

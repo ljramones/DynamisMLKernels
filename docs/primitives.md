@@ -378,10 +378,21 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
     a changed AUTO decision can change low bits. Forced and reproducible selections pin the accumulation order.
   - **SKINNY (contract v2, C2.1):** a row of W's units (blocks; 32 elements of a K format) goes to 16 accumulators,
     unit u to accumulator u % 16, each adding its units' terms in order; then a fixed tree at strides 8, 4, 2, 1.
-    The order is defined over accumulators, not threads. 16 threads per output (one accumulator each) and 8 (two
-    each, added first, which is the stride-8 step) give the same bits; the mapping is chosen by speed. The fixed
-    single-row K/V and down kernels and the fused Q4_K up/gate kernel take the same order. Through 0.1.x the order
-    was 32 lanes (unit u to lane u % 32) with a tree at strides 16 .. 1.
+    The order is defined over accumulators, not threads. The fixed single-row K/V and down kernels and the fused
+    Q4_K up/gate kernel take the same order. Through 0.1.x the order was 32 lanes (unit u to lane u % 32), with a
+    tree at strides 16 .. 1.
+  - **Thread mapping:** one per device class, the same for every quantized GEMV, and outside the contract (both
+    give the same bits).
+    - **Paired, on devices with 32-wide subgroups and subgroup shuffle:** 32 threads per output. Threads t and
+      t + 16 compute consecutive units of accumulator t, and t takes t + 16's terms by shuffle. The loads are
+      0.1.x's.
+    - **16 × 1 elsewhere:** 16 threads per output, one accumulator each.
+    - **Override:** `dynamismlkernels.gemv.threads` (16 or 32).
+    - **Speed:** on the 40-core M4 Max, 4K decode is 1.0–1.3% slower than 0.1.x, concentrated in SKINNY and
+      packed K/V. 16 × 1 was 2.4% slower, 8 × 2 5.9%, and a software-pipelined paired shuffle 1.8% (Phase 2a W1).
+  - **Checks:** every mapping must equal the order's CPU twin bit for bit (`C21OrderTest`,
+    `QuantizedConformance#skinnyEveryMappingEqualsTheC21Order`, and the fixed-kernel tests in every mapping). That
+    lets a mapping change without re-qualifying the order.
   - **TILED:** 64 x 64 tiles, k in steps of 32, each block's term added as the block ends.
   - **Specialization:** the pipelines are compiled on first use per format, block size and (SKINNY) rows tier (1, 4
     or 16). A decode step then holds one row of accumulators instead of sixteen.

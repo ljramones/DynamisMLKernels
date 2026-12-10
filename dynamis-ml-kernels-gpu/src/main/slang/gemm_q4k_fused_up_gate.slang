@@ -1,7 +1,7 @@
 // One real-checkpoint decode row. Each set of TPC threads computes one up/gate pair in the SKINNY order (contract v2
-// C2.1: unit u to accumulator u % 16, each in order, then a fixed tree at strides 8, 4, 2, 1; TPC = 8 holds
-// accumulators t and t + 8 in thread t and adds them first; TPC = 32, paired, holds accumulator t in thread t < 16 and
-// takes thread t + 16's term of the next unit by a subgroup shuffle). Both components use the same FP16 inputs.
+// C2.1: unit u to accumulator u % 16, each in order, then a fixed tree at strides 8, 4, 2, 1). TPC = 32 (paired, the
+// default) holds accumulator t in thread t < 16 and takes thread t + 16's term of the next unit by a subgroup shuffle;
+// TPC = 16 holds one accumulator per thread. Both components use the same FP16 inputs.
 #include "quant_common.slang"
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint4> activations;
@@ -12,11 +12,8 @@
 static const uint K = 4096;
 static const uint N = 14336;
 static const uint PARAM_VECTORS = N * K / 32;  // 32 nibble codes per uint4
-static const uint ACCUMULATORS = 16;
-// Threads per up/gate pair: 16, 8 or 32 (paired); result-preserving, chosen by speed
+// Threads per up/gate pair: 32 (paired) or 16; result-preserving
 [vk::constant_id(4)] const uint TPC = 16;
-// TPC = 32 only: 1 shuffles a step's terms at the start of the next step and adds them at its end (same order)
-[vk::constant_id(5)] const uint PIPE = 0;
 static const uint THREADS = 256;
 groupshared float2 partial[THREADS];
 
@@ -39,12 +36,10 @@ void gemm_q4k_fused_up_gate(uint3 group : SV_GroupID, uint3 local : SV_GroupThre
     if (group.y != 0 || group.z != 0 || group.x >= N / (THREADS / TPC)) return;
     uint lid = local.x, lane = lid % TPC;
     uint column = group.x * (THREADS / TPC) + lid / TPC;
-    float2 acc = 0.0f, acc8 = 0.0f;
-    bool pipelined = TPC == 32 && PIPE != 0;
-    float2 prev = 0.0f, other = 0.0f;
+    // Accumulator `lane` (TPC = 32: thread lane < 16 only)
+    float2 acc = 0.0f;
     for (uint unit = lane; unit < K / 32; unit += TPC)
     {
-        if (pipelined && unit >= TPC) other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
         uint address = column * (K / 32) + unit;
         uint4 upCodes = upWeights[address], gateCodes = gateWeights[address];
         uint params = PARAM_VECTORS + address / 8;
@@ -68,28 +63,17 @@ void gemm_q4k_fused_up_gate(uint3 group : SV_GroupID, uint3 local : SV_GroupThre
         float2 scaled = float2(upScale.x, gateScale.x) * dotPair;
         float2 correction = float2(upScale.y, gateScale.y) * sumA;
         float2 term = scaled - correction;
-        if (pipelined)
-        {
-            if (unit >= TPC && lane < 16) acc = (acc + prev) + other;
-            prev = term;
-        }
-        else if (TPC == 32)
+        if (TPC == 32)
         {
             // K / 32 = 128 units, a multiple of 32: every thread has a unit at every step
             float2 next = float2(WaveReadLaneAt(term.x, (lane + 16) & 31), WaveReadLaneAt(term.y, (lane + 16) & 31));
             if (lane < 16) acc = (acc + term) + next;
         }
-        else if ((unit % ACCUMULATORS) >= TPC) acc8 = acc8 + term;
         else acc = acc + term;
     }
-    if (pipelined)
-    {
-        other = float2(WaveReadLaneAt(prev.x, (lane + 16) & 31), WaveReadLaneAt(prev.y, (lane + 16) & 31));
-        if (lane < 16) acc = (acc + prev) + other;
-    }
-    // The tree's stride-8 step: within the thread when TPC = 8, else across threads below
-    partial[lid] = TPC == 8 ? acc + acc8 : acc;
-    for (uint w = (TPC == 32 ? 16 : TPC) / 2; w > 0; w /= 2)
+    // The fixed tree over the 16 accumulators (threads lane < 16)
+    partial[lid] = acc;
+    for (uint w = 8; w > 0; w /= 2)
     {
         GroupMemoryBarrierWithGroupSync();
         if (lane < w) partial[lid] = partial[lid] + partial[lid + w];
