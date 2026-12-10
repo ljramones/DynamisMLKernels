@@ -201,8 +201,8 @@ public final class DecodeAttention implements AutoCloseable {
      *   <li><b>Level 2</b> (32 groups): {@code M = max M_g}; {@code ms_g = exp(M_g - M)}; {@code S = T(fl(S_g ms_g))};
      *       {@code r = S == 0 ? 0 : fl(1 / S)}; {@code O = fl(T(fl(O_g ms_g)) r)}.
      * </ol>
-     * exp is the kit's software exp ({@code ReproducibleMath.exp}), and exactly 0 below ln(FLT_MIN) (-87.33654), so no
-     * subnormal enters through exp; a row that attends nothing gives O = 0 (S = 0, r = 0). All intermediates are FP32.
+     * exp is the kit's software exp ({@code ReproducibleMath.exp}), and exactly 0 below -70 (the denormal policy: no subnormal
+     * enters through exp or p v); a row that attends nothing gives O = 0 (S = 0, r = 0). All intermediates are FP32.
      *
      * @param q the query, {@code headDim} FP16 values (a multiple of 64)
      * @param keys n, the row's key count (keys 0 .. n - 1)
@@ -390,8 +390,14 @@ public final class DecodeAttention implements AutoCloseable {
     /** The kit's software exp, with exp(-inf) = 0 exactly. */
     static float exp(float x) { return x < EXP_FLOOR ? 0f : ReproducibleMath.exp(x); }
 
-    /** Below ln(FLT_MIN), exp is 0 exactly: no subnormal enters through exp (the cross-device denormal policy). */
-    static final float EXP_FLOOR = -87.33654f;
+    /**
+     * The denormal policy (Larry, 2026-12-09): below -70, exp is 0 exactly. So every nonzero weight is at least
+     * e^-70 (about 2^-101), and with nonzero FP16 |v| >= 2^-24 every value product is at least 2^-125, a normal number:
+     * no subnormal arises through exp or p v on any backend (Apple GPUs flush FP32 subnormals, CPU backends may not).
+     * Known limit: cancellation within a running sum near 1e-38, or O ms with a tiny O, may still meet the subnormal
+     * range.
+     */
+    static final float EXP_FLOOR = -70.0f;
 
     /** A partition's online-softmax state: running max, weight sum and weighted values, in FP32. */
     static final class Partial {
