@@ -175,24 +175,126 @@ public final class DecodeAttention implements AutoCloseable {
      * @param keys n, the row's key count (keys 0 .. n - 1)
      * @param windowStart the first key attended (0 for no window); {@code windowStart < keys}
      */
+    /** C2.4 (llama.cpp-derived, Larry 2026-12-09): lanes per key, keys per chunk, workgroups (stream groups). */
+    public static final int NE = 2, LANES_PER_KEY = 32 / NE, WORKGROUPS = 32;
+
+    /**
+     * C2.4 for one query vector with the software exp: the FP32 output. The specification, every site stated
+     * (derived from llama.cpp's {@code kernel_flash_attn_ext_vec}, MIT, commit 1579b025; the definition stands alone):
+     * <ol>
+     *   <li><b>Streams.</b> 32-key chunks at absolute positions; chunk c goes to stream t = c mod (32 NSG(n)), group
+     *       t / NSG, sub-stream t mod NSG. A stream starts at M = -FLT_MAX/2, S = 0, O = 0. A chunk with no attended key
+     *       (key < n, key >= windowStart) is skipped.
+     *   <li><b>Scores.</b> Key j: 16 lanes; lane x accumulates the 4-dimension blocks b = i*16 + x (i = 0 .. D/64 - 1) as
+     *       one fma chain {@code a = fma(k, q, a)} over the block's dimensions in order; then a tree over the 16 lanes at
+     *       strides 8, 4, 2, 1 (lane t takes t + w). {@code s = fma(qk, scale, 0)}; a key not attended scores -inf.
+     *   <li><b>Softmax per chunk</b> (lane j on key j): {@code M' = max(M, max s)}; {@code ms = exp(M - M')};
+     *       {@code p_j = exp(s_j - M')} (exp(-inf) = 0); {@code S = fl(S ms) + T(p)}, T the 32-lane tree at strides
+     *       16, 8, 4, 2, 1 (lanes not attended add +0); {@code O = fl(O ms)}.
+     *   <li><b>Values per chunk:</b> per dimension, two chains over the chunk's keys 2 cc + h (h = 0, 1; cc = 0 .. 15
+     *       in order, every key, p = 0 where not attended): {@code a_h = fma(v, p, a_h)}; then {@code O = fl(O + fl(a_0 +
+     *       a_1))}.
+     *   <li><b>Level 1</b> (a group's NSG streams): rounds r = NSG/2 .. 1, stream s (s &lt; r) with s + r:
+     *       {@code Mx = max}, {@code ms0 = exp(M0 - Mx)}, {@code ms1 = exp(M1 - Mx)}, {@code S = fl(S0 ms0) + fl(S1 ms1)},
+     *       O likewise. An empty stream (S = 0, O = 0) is scaled toward 0 by the clamped exp: the scale-by-0 rule, which
+     *       can turn an exact -0 into +0.
+     *   <li><b>Level 2</b> (32 groups): {@code M = max M_g}; {@code ms_g = exp(M_g - M)}; {@code S = T(fl(S_g ms_g))};
+     *       {@code r = S == 0 ? 0 : fl(1 / S)}; {@code O = fl(T(fl(O_g ms_g)) r)}.
+     * </ol>
+     * exp is the kit's software exp ({@code ReproducibleMath.exp}) with exp(-inf) = 0. All intermediates are FP32.
+     *
+     * @param q the query, {@code headDim} FP16 values (a multiple of 64)
+     * @param keys n, the row's key count (keys 0 .. n - 1)
+     * @param windowStart the first key attended (0 for no window); {@code windowStart < keys}
+     */
     public static float[] reference(short[] q, KeyValues kv, int keys, int windowStart, float scale) {
         int d = q.length;
-        if (d % 8 != 0) throw new IllegalArgumentException("head dimension must be a multiple of 8: " + d);
+        if (d % 64 != 0) throw new IllegalArgumentException("head dimension must be a multiple of 64: " + d);
         if (windowStart < 0 || windowStart >= keys) throw new IllegalArgumentException("window start " + windowStart + " for " + keys + " keys");
         float[] qf = new float[d];
         for (int i = 0; i < d; i++) qf[i] = Float.float16ToFloat(q[i]);
-        int nsg = subStreams(keys), total = GROUPS * nsg;
-        Partial[] stream = new Partial[total];
-        for (int t = 0; t < total; t++) stream[t] = Partial.empty(d);
-        // each stream takes its chunks c = t, t + total, .. in key order
-        for (int c = 0; c * CHUNK < keys; c++) update(stream[c % total], qf, kv, c * CHUNK, Math.min((c + 1) * CHUNK, keys), windowStart, scale);
-        Partial[] groups = new Partial[GROUPS];
-        for (int g = 0; g < GROUPS; g++) groups[g] = level(java.util.Arrays.copyOfRange(stream, g * nsg, (g + 1) * nsg), d);
-        var top = level(groups, d);
-        float[] o = new float[d];
-        if (top.m == Float.NEGATIVE_INFINITY) return o;   // nothing attended
-        for (int i = 0; i < d; i++) o[i] = top.acc[i] / top.l;
-        return o;
+        int nsg = subStreams(keys), total = WORKGROUPS * nsg;
+        float[] m = new float[total], sum = new float[total];
+        float[][] o = new float[total][d];
+        java.util.Arrays.fill(m, -Float.MAX_VALUE / 2);
+        float[] sc = new float[CHUNK], p = new float[CHUNK];
+        for (int c = 0; c * CHUNK < keys; c++) {
+            int t = c % total, base = c * CHUNK;
+            boolean any = false;
+            for (int j = 0; j < CHUNK; j++) {
+                int key = base + j;
+                boolean attended = key < keys && key >= windowStart;
+                any |= attended;
+                sc[j] = attended ? Math.fma(qk(qf, kv, key), scale, 0f) : Float.NEGATIVE_INFINITY;
+            }
+            if (!any) continue;
+            float top = m[t];
+            for (int j = 0; j < CHUNK; j++) top = Math.max(top, sc[j]);
+            float ms = exp(m[t] - top);
+            for (int j = 0; j < CHUNK; j++) p[j] = exp(sc[j] - top);
+            sum[t] = sum[t] * ms + tree32(p.clone());
+            for (int x = 0; x < d; x++) {
+                float a0 = 0f, a1 = 0f;
+                for (int cc = 0; cc < CHUNK / 2; cc++) {
+                    int k0 = base + 2 * cc, k1 = k0 + 1;
+                    a0 = Math.fma(value(kv, k0, x, keys), p[2 * cc], a0);
+                    a1 = Math.fma(value(kv, k1, x, keys), p[2 * cc + 1], a1);
+                }
+                o[t][x] = o[t][x] * ms;
+                o[t][x] = o[t][x] + (a0 + a1);
+            }
+            m[t] = top;
+        }
+        // level 1 within each group, rounds r = NSG/2 .. 1
+        float[] gm = new float[WORKGROUPS], gs = new float[WORKGROUPS];
+        float[][] go = new float[WORKGROUPS][];
+        for (int g = 0; g < WORKGROUPS; g++) {
+            int b = g * nsg;
+            for (int r = nsg / 2; r > 0; r /= 2)
+                for (int s0 = 0; s0 < r; s0++) {
+                    int a = b + s0, z = b + s0 + r;
+                    float mx = Math.max(m[a], m[z]), ms0 = exp(m[a] - mx), ms1 = exp(m[z] - mx);
+                    sum[a] = sum[a] * ms0 + sum[z] * ms1;
+                    for (int x = 0; x < d; x++) o[a][x] = o[a][x] * ms0 + o[z][x] * ms1;
+                    m[a] = mx;
+                }
+            gm[g] = m[b]; gs[g] = sum[b]; go[g] = o[b];
+        }
+        // level 2 across the 32 groups
+        float top = -Float.MAX_VALUE;
+        for (float x : gm) top = Math.max(top, x);
+        float[] w = new float[WORKGROUPS], terms = new float[WORKGROUPS];
+        for (int g = 0; g < WORKGROUPS; g++) { w[g] = exp(gm[g] - top); terms[g] = gs[g] * w[g]; }
+        float total32 = tree32(terms);
+        float r = total32 == 0f ? 0f : 1f / total32;
+        float[] out = new float[d];
+        for (int x = 0; x < d; x++) {
+            for (int g = 0; g < WORKGROUPS; g++) terms[g] = go[g][x] * w[g];
+            out[x] = tree32(terms.clone()) * r;
+        }
+        return out;
+    }
+
+    /** The score's dot product: 16 lanes over 4-dimension blocks i*16 + x (fma chains), then the tree at strides 8 .. 1. */
+    static float qk(float[] q, KeyValues kv, int key) {
+        int d = q.length;
+        float[] lane = new float[16];
+        for (int x = 0; x < 16; x++)
+            for (int i = 0; i < d / 64; i++) {
+                int b = 4 * (i * 16 + x);
+                for (int e = 0; e < 4; e++) lane[x] = Math.fma(Float.float16ToFloat(kv.key(key, b + e)), q[b + e], lane[x]);
+            }
+        for (int w = 8; w > 0; w /= 2) for (int t = 0; t < w; t++) lane[t] = lane[t] + lane[t + w];
+        return lane[0];
+    }
+
+    /** A value for the chunk's arithmetic: keys past the row's end read as 0 (their weight is 0). */
+    static float value(KeyValues kv, int key, int dim, int keys) { return key < keys ? Float.float16ToFloat(kv.value(key, dim)) : 0f; }
+
+    /** The 32-lane tree at strides 16, 8, 4, 2, 1 (lane t takes t + w). */
+    static float tree32(float[] v) {
+        for (int w = 16; w > 0; w /= 2) for (int t = 0; t < w; t++) v[t] = v[t] + v[t + w];
+        return v[0];
     }
 
     /**
@@ -284,7 +386,8 @@ public final class DecodeAttention implements AutoCloseable {
         return lane[0];
     }
 
-    static float exp(float x) { return ReproducibleMath.exp(x); }
+    /** The kit's software exp, with exp(-inf) = 0 exactly. */
+    static float exp(float x) { return x == Float.NEGATIVE_INFINITY ? 0f : ReproducibleMath.exp(x); }
 
     /** A partition's online-softmax state: running max, weight sum and weighted values, in FP32. */
     static final class Partial {
