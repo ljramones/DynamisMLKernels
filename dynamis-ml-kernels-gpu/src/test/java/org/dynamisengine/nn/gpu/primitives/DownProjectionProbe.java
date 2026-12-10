@@ -98,7 +98,7 @@ final class DownProjectionProbe {
                 operations.add(e -> quant.encode(e, ga, weights, qCopies.get(index[0]++ % qCopies.size()), gc, shape, EPILOGUE, null, null, gr));
                 operations.add(e -> dense.encode(e, ga, dCopies.get(index[1]++ % dCopies.size()), gc, shape, EPILOGUE, null, null, gr));
                 if (shuffle != null) {
-                    var groups = new Dimensions(Math.ceilDiv(n, QuantizedGemm.SKINNY_COLUMNS), 1, 1);
+                    var groups = new Dimensions(Math.ceilDiv(n, QuantizedGemm.skinnyColumns(quant.threads())), 1, 1);
                     byte[] parameters = ParameterLayout.of(GemmF16.KERNELS, KERNEL).block()
                             .u32("m", 1).u32("n", n).u32("k", k).u32("lda", k).u32("ldb", k).u32("ldc", n)
                             .f32("alpha", 1).f32("beta", 0).bool("transB", true).u32("strideA", 0).u32("strideB", 0)

@@ -46,17 +46,53 @@ public final class QuantizedGemm implements AutoCloseable {
 
     /** The largest m {@link Algorithm#SKINNY} computes. */
     public static final int SKINNY_MAX_M = 16;
-    static final int LANES = 32, SKINNY_COLUMNS = 16, TILE = 64;
+    static final int LANES = 32, TILE = 64;
+    /** Contract v2 C2.1: a row's units go to 16 accumulators (unit u to u % 16), combined at strides 8, 4, 2, 1. */
+    static final int ACCUMULATORS = 16;
+    /**
+     * The thread mapping of every quantized GEMV (SKINNY, the fixed packed K/V and down kernels, the fused up/gate
+     * kernel), which isn't part of the C2.1 order: both mappings give the same bits. One mapping per device class, the
+     * same for every kernel (Phase 2a W1):
+     * <ul>
+     *   <li>32 threads per output, paired, on devices with 32-wide subgroups and subgroup shuffle. Threads t and t + 16
+     *       compute consecutive units of accumulator t, and t takes t + 16's terms by shuffle; the loads are 0.1.x's.
+     *   <li>16 threads per output elsewhere, one accumulator each.
+     * </ul>
+     * {@code dynamismlkernels.gemv.threads} (16 or 32) overrides it, as {@link #threadsOverride} does in tests.
+     */
+    static volatile int threadsOverride = Integer.getInteger("dynamismlkernels.gemv.threads", 0);
+
+    /** Whether the device runs the paired mapping: 32-wide subgroups with shuffle. */
+    static boolean pairedFits(GpuCapabilities caps) {
+        return caps.minSubgroupSize() == LANES && caps.maxSubgroupSize() == LANES
+                && caps.shaderFeatures().contains(GpuCapabilities.SUBGROUP_SHUFFLE);
+    }
+
+    /** Threads per output for a device: the override if set, else 32 (paired) where it fits and 16 elsewhere. */
+    static int threadsFor(GpuCapabilities caps) {
+        int t = threadsOverride;
+        if (t == 0) return pairedFits(caps) ? 32 : 16;
+        if (t != 16 && t != 32) throw new IllegalStateException("dynamismlkernels.gemv.threads must be 16 or 32: " + t);
+        if (t == 32 && !pairedFits(caps)) throw new IllegalStateException("the paired mapping needs 32-wide subgroups with shuffle");
+        return t;
+    }
+
+    /** SKINNY columns per 256-thread group: 256 / threads per column set, 2 columns per thread. */
+    static int skinnyColumns(int threads) { return 256 / threads * 2; }
+
+    /** The thread mapping's specialization (constant 4). */
+    static Map<Integer, Integer> mapping(int threads) { return Map.of(4, threads); }
     private static final List<Access> ACCESSES = List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ);
 
     static final String FUSED_FFN_KERNEL = "gemm_q4k_fused_up_gate";
     static final QuantizedMatrix FUSED_FFN_WEIGHTS = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 14336, 4096);
-    private static final Dimensions FUSED_FFN_GROUPS = new Dimensions(FUSED_FFN_WEIGHTS.rows() / 8, 1, 1);
+    /** 256-thread groups of the fused kernel: each computes 256 / threads up/gate pairs. */
+    static Dimensions fusedGroups(int threads) { return new Dimensions(FUSED_FFN_WEIGHTS.rows() / (256 / threads), 1, 1); }
     private static final Shape DOWN_SHAPE = Shape.ofTransposedB(1, 4096, 14336, 1, 0);
     private static final Epilogue DOWN_EPILOGUE = Epilogue.NONE.withResidual();
-    private static final Dimensions DOWN_GROUPS = new Dimensions(DOWN_SHAPE.n() / 2, 1, 1);
+    /** 64-thread groups of the fixed packed kernels: each computes 64 / threads outputs. */
+    static Dimensions packedGroups(Shape s, int threads) { return new Dimensions(s.n() / (64 / threads), 1, 1); }
     private static final Shape KV_SHAPE = Shape.ofTransposedB(1, 1024, 4096, 1, 0);
-    private static final Dimensions KV_GROUPS = new Dimensions(KV_SHAPE.n() / 2, 1, 1);
     private static final byte[] NO_PARAMETERS = new byte[0];
 
     private final GpuDevice device;
@@ -72,6 +108,7 @@ public final class QuantizedGemm implements AutoCloseable {
     private final Input input;
     private final Precision output;
     private final ParameterLayout layout;
+    private final int threads;
     private PipelineSet placeholders;
 
     private QuantizedGemm(GpuDevice device, List<Algorithm> algorithms, boolean fixedDispatches, Input input, Precision output) {
@@ -85,9 +122,13 @@ public final class QuantizedGemm implements AutoCloseable {
                 && caps.minSubgroupSize() == LANES && caps.maxSubgroupSize() == LANES
                 && caps.shaderFeatures().contains(GpuCapabilities.SUBGROUP_SHUFFLE)
                 && caps.maxGroupThreads() >= 64 && caps.maxGroupSize().x() >= 64
-                && caps.maxGroupCount().x() >= DOWN_GROUPS.x() && caps.maxBufferBindings() >= 5;
+                && caps.maxGroupCount().x() >= packedGroups(DOWN_SHAPE, 16).x() && caps.maxBufferBindings() >= 5;
         this.layout = ParameterLayout.of(GemmF16.KERNELS, kernel(Algorithm.SKINNY, Input.FP16, Precision.FP32));
+        this.threads = threadsFor(caps);
     }
+
+    /** This instance's thread mapping: threads per output of every quantized GEMV (32 paired, or 16). */
+    int threads() { return threads; }
 
     /**
      * Both algorithms, selected for the shape and packed weights by {@link #algorithm(Shape, QuantizedMatrix)}.
@@ -143,8 +184,9 @@ public final class QuantizedGemm implements AutoCloseable {
         var p = pipelines.get(key);
         if (p == null) {
             Map<String, Object> constants = new java.util.HashMap<>(Map.of("QFORMAT", w.format().ordinal(), "QBLOCK", w.block()));
-            if (algorithm == Algorithm.SKINNY) constants.put("QROWS", rows);
-            p = device.pipeline(GemmF16.KERNELS.pipeline(kernel(algorithm, input, output), ACCESSES, types(input, output), Set.of(), constants));
+            if (algorithm == Algorithm.SKINNY) { constants.put("QROWS", rows); constants.put("QTPC", threads); }
+            p = device.pipeline(GemmF16.KERNELS.pipeline(kernel(algorithm, input, output), ACCESSES, types(input, output),
+                    algorithm == Algorithm.SKINNY && threads == 32 ? Set.of(GpuCapabilities.SUBGROUP_SHUFFLE) : Set.of(), constants));
             pipelines.put(key, p);
         }
         return p;
@@ -260,7 +302,7 @@ public final class QuantizedGemm implements AutoCloseable {
                 .u32("strideB", 0).u32("strideC", s.strideC()).bool("transA", false).u32("bias", epilogue.bias().ordinal())
                 .u32("act", epilogue.activation().ordinal()).bool("gated", epilogue.gated()).bool("residual", epilogue.residual())
                 .u32("qparams", w.parameterOffset() / 4).u32("qhigh", w.highOffset() / 4).bytes();
-        var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), SKINNY_COLUMNS), 1, s.batch())
+        var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads)), 1, s.batch())
                 : new Dimensions(Math.ceilDiv(s.n(), TILE), Math.ceilDiv(s.m(), TILE), s.batch());
         return encoder.dispatch(pipeline(run, w, s.m()), Map.of(0, a, 1, packed, 2, c, 3, bias, 4, gate, 5, residual), params, groups,
                 run == Algorithm.SKINNY ? "qgemm.skinny" : "qgemm.tiled");
@@ -272,10 +314,11 @@ public final class QuantizedGemm implements AutoCloseable {
         String kernel = q6 ? "gemm_q6k_kv" : "gemm_q4k_kv";
         var pipeline = fixedPipeline(kernel, w, false);
         var bindings = q6 ? Map.of(0, a, 1, weights, 2, weights, 3, c) : Map.of(0, a, 1, weights, 2, c);
-        return encoder.dispatch(pipeline, bindings, NO_PARAMETERS, KV_GROUPS, q6 ? "qgemm.skinny.q6k.kv" : "qgemm.skinny.q4k.kv");
+        return encoder.dispatch(pipeline, bindings, NO_PARAMETERS, packedGroups(KV_SHAPE, threads), q6 ? "qgemm.skinny.q6k.kv" : "qgemm.skinny.q4k.kv");
     }
 
     private GpuComputePipeline fixedPipeline(String kernel, QuantizedMatrix w, boolean residual) {
+        var specialization = mapping(threads);
         return pipelines.computeIfAbsent(kernel, name -> {
             var slots = new java.util.ArrayList<BindingLayout.BufferBinding>();
             slots.add(new BindingLayout.BufferBinding(0, Access.READ, 2L * w.cols()));
@@ -286,7 +329,7 @@ public final class QuantizedGemm implements AutoCloseable {
             slots.add(new BindingLayout.BufferBinding(slots.size(), Access.WRITE, 2L * w.rows()));
             var library = GemmF16.KERNELS;
             return device.pipeline(new PipelineDescriptor(library.bundle(name), library.entryPoint(name),
-                    new BindingLayout(slots, 0), library.localSize(name), Map.of(), types(input, output),
+                    new BindingLayout(slots, 0), library.localSize(name), specialization, types(input, output),
                     Set.of(GpuCapabilities.SUBGROUP_SHUFFLE), packedReplayBounds(w.format(), residual)));
         });
     }
@@ -298,14 +341,14 @@ public final class QuantizedGemm implements AutoCloseable {
         return residual ? PrimitiveReplayBounds.fixed(16, 16, 4, 2, 2) : PrimitiveReplayBounds.fixed(16, 16, 4, 2);
     }
 
-    /** One SIMD group per output. Q6_K reads its high bits and scales through a second view of the same weights. */
+    /** One output per 32 threads (paired) or 16 threads. Q6_K reads its high bits and scales through a second view of the same weights. */
     private GpuCommandEncoder encodePackedDown(GpuCommandEncoder encoder, GpuBuffer a, GpuBuffer weights, GpuBuffer residual,
             GpuBuffer c, QuantizedMatrix w) {
         boolean q6 = w.format() == QuantizedMatrix.Format.Q6K;
         String kernel = q6 ? "gemm_q6k_down" : "gemm_q4k_down";
         var pipeline = fixedPipeline(kernel, w, true);
         var bindings = q6 ? Map.of(0, a, 1, weights, 2, weights, 3, residual, 4, c) : Map.of(0, a, 1, weights, 2, residual, 3, c);
-        return encoder.dispatch(pipeline, bindings, NO_PARAMETERS, DOWN_GROUPS, q6 ? "qgemm.skinny.q6k.down" : "qgemm.skinny.q4k.down");
+        return encoder.dispatch(pipeline, bindings, NO_PARAMETERS, packedGroups(DOWN_SHAPE, threads), q6 ? "qgemm.skinny.q6k.down" : "qgemm.skinny.q4k.down");
     }
 
     /**
@@ -326,9 +369,9 @@ public final class QuantizedGemm implements AutoCloseable {
         Checks.range(output, 0, up.rows(), this.output.bytes(), "output");
         if (input.offset() % 16 != 0 || upPacked.offset() % 16 != 0 || gatePacked.offset() % 16 != 0 || output.offset() % 2 != 0)
             throw new IllegalArgumentException("fused up/gate needs 16-byte-aligned inputs and FP16-aligned output");
-        var pipeline = pipelines.computeIfAbsent(FUSED_FFN_KERNEL, name -> device.pipeline(fusedUpGateDescriptor()));
+        var pipeline = pipelines.computeIfAbsent(FUSED_FFN_KERNEL, name -> device.pipeline(fusedUpGateDescriptor(threads)));
         return encoder.dispatch(pipeline, Map.of(0, input, 1, upPacked, 2, gatePacked, 3, output),
-                NO_PARAMETERS, FUSED_FFN_GROUPS, "qgemm.skinny.q4k.fused-up-gate");
+                NO_PARAMETERS, fusedGroups(threads), "qgemm.skinny.q4k.fused-up-gate");
     }
 
     /** Whether this instance can run the profiled single-token fused projection. */
@@ -339,11 +382,11 @@ public final class QuantizedGemm implements AutoCloseable {
         return caps.dataTypes().containsAll(types(Input.FP16, Precision.FP16))
                 && caps.maxGroupThreads() >= 256 && caps.maxGroupSize().x() >= 256
                 && caps.maxGroupSharedBytes() >= 256L * 2 * Float.BYTES
-                && caps.maxGroupCount().x() >= FUSED_FFN_GROUPS.x() && caps.maxBufferBindings() >= 4
+                && caps.maxGroupCount().x() >= fusedGroups(16).x() && caps.maxBufferBindings() >= 4
                 && caps.maxBufferBytes() >= FUSED_FFN_WEIGHTS.bytes() && caps.maxStorageRange() >= FUSED_FFN_WEIGHTS.bytes();
     }
 
-    static PipelineDescriptor fusedUpGateDescriptor() {
+    static PipelineDescriptor fusedUpGateDescriptor(int threads) {
         var weights = FUSED_FFN_WEIGHTS;
         var slots = List.of(new BindingLayout.BufferBinding(0, Access.READ, 2L * weights.cols()),
                 new BindingLayout.BufferBinding(1, Access.READ, weights.bytes()),
@@ -351,7 +394,7 @@ public final class QuantizedGemm implements AutoCloseable {
                 new BindingLayout.BufferBinding(3, Access.WRITE, 2L * weights.rows()));
         var kernels = GemmF16.KERNELS;
         return new PipelineDescriptor(kernels.bundle(FUSED_FFN_KERNEL), kernels.entryPoint(FUSED_FFN_KERNEL),
-                new BindingLayout(slots, 0), kernels.localSize(FUSED_FFN_KERNEL), Map.of(),
+                new BindingLayout(slots, 0), kernels.localSize(FUSED_FFN_KERNEL), mapping(threads),
                 types(Input.FP16, Precision.FP16), Set.of(), PrimitiveReplayBounds.fixed(16, 16, 16, 2));
     }
 
@@ -408,9 +451,9 @@ public final class QuantizedGemm implements AutoCloseable {
             for (int u = 0; u < units; u++) acc = addUnit(acc, a, w, packed, s, z, i, j, u);
             return acc;
         }
-        float[] part = new float[LANES];
-        for (int u = 0; u < units; u++) part[u % LANES] = addUnit(part[u % LANES], a, w, packed, s, z, i, j, u);
-        for (int wd = LANES / 2; wd > 0; wd /= 2) for (int t = 0; t < wd; t++) part[t] += part[t + wd];
+        float[] part = new float[ACCUMULATORS];
+        for (int u = 0; u < units; u++) part[u % ACCUMULATORS] = addUnit(part[u % ACCUMULATORS], a, w, packed, s, z, i, j, u);
+        for (int wd = ACCUMULATORS / 2; wd > 0; wd /= 2) for (int t = 0; t < wd; t++) part[t] += part[t + wd];
         return part[0];
     }
 

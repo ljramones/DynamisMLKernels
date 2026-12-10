@@ -1,4 +1,8 @@
-// One output per SIMD group. Preserve SKINNY lane ownership and its fixed FP32 reduction tree.
+// TPC threads per output, in the SKINNY order (contract v2 C2.1): unit u goes to accumulator u % 16, each accumulator
+// takes its units in order, then a fixed FP32 tree at strides 8, 4, 2, 1. TPC = 32 (paired, the default) holds
+// accumulator t in thread t < 16: threads t and t + 16 compute the terms of units b + t and b + t + 16 of each step of
+// 32 units, and thread t adds both in unit order (0.1.x's loads). TPC = 16 holds one accumulator per thread. Same bits
+// in either mapping.
 // Down adds the FP16 residual. K/V write the plain FP16 projection result.
 #if defined(KV_PROJECTION) && FORMAT == 4
 [[vk::binding(0,0)]] StructuredBuffer<uint> activations;
@@ -29,6 +33,8 @@ static const uint K = 14336, N = 4096, UNITS = K / 32;
 static const uint LOW_BYTES = N * K / 2;
 static const uint PARAM_BYTES_AT = LOW_BYTES + (FORMAT == 6 ? N * K / 4 : 0);
 static const uint SIMD_WIDTH = 32, GROUP_THREADS = 64;
+// Threads per output: 32 (paired) or 16; result-preserving
+[vk::constant_id(4)] const uint TPC = 16;
 
 float readHalf(uint x) { return f16tof32(x & 65535); }
 
@@ -66,7 +72,8 @@ float dot8(uint4 av, uint low, uint high, float sum) {
     return sum;
 }
 
-float contribute(uint row, uint unit, uint4 a0, uint4 a1, uint4 a2, uint4 a3, float sumA, float acc) {
+// A unit's terms (Q6K: its two sub-blocks'; Q4K: one, y unused), added to an accumulator in turn by addUnit
+float2 unitTerms(uint row, uint unit, uint4 a0, uint4 a1, uint4 a2, uint4 a3, float sumA) {
     uint address = row*UNITS + unit;
 #if defined(KV_PROJECTION) && FORMAT == 4
     uint4 low = packedWords(16*address);
@@ -88,7 +95,7 @@ float contribute(uint row, uint unit, uint4 a0, uint4 a1, uint4 a2, uint4 a3, fl
     s1 = dot8(a3, low.w, high.y >> 16, s1);
     float first = (d * float(scale0)) * s0;
     float second = (d * float(scale1)) * s1;
-    return (acc + first) + second;
+    return float2(first, second);
 #else
 #if defined(KV_PROJECTION) && FORMAT == 4
     uint4 param = packedWords(PARAM_BYTES_AT + block*16);
@@ -105,7 +112,15 @@ float contribute(uint row, uint unit, uint4 a0, uint4 a1, uint4 a2, uint4 a3, fl
     s0 = dot8(a1, low.y, 0, s0);
     s0 = dot8(a2, low.z, 0, s0);
     s0 = dot8(a3, low.w, 0, s0);
-    return acc + ((d * s0) - (minimum * sumA));
+    return float2((d * s0) - (minimum * sumA), 0.0f);
+#endif
+}
+
+float addUnit(float acc, float2 t) {
+#if FORMAT == 6
+    return (acc + t.x) + t.y;
+#else
+    return acc + t.x;
 #endif
 }
 
@@ -113,11 +128,12 @@ float contribute(uint row, uint unit, uint4 a0, uint4 a1, uint4 a2, uint4 a3, fl
 [numthreads(64,1,1)]
 void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     // A replay can request more groups than this fixed matrix occupies.
-    if (group.x >= N / (GROUP_THREADS / SIMD_WIDTH) || group.y != 0 || group.z != 0) return;
-    uint lane = thread.x & 31;
-    uint row = group.x * (GROUP_THREADS / SIMD_WIDTH) + thread.x / SIMD_WIDTH;
+    if (group.x >= N / (GROUP_THREADS / TPC) || group.y != 0 || group.z != 0) return;
+    uint lane = thread.x % TPC;
+    uint row = group.x * (GROUP_THREADS / TPC) + thread.x / TPC;
+    // Accumulator `lane` (TPC = 32: thread lane < 16 only)
     float acc = 0.0f;
-    for (uint unit=lane; unit<UNITS; unit+=SIMD_WIDTH) {
+    for (uint unit=lane; unit<UNITS; unit+=TPC) {
 #if defined(KV_PROJECTION) && FORMAT == 4
         uint4 a0 = activationWords(4*unit), a1 = activationWords(4*unit+1), a2 = activationWords(4*unit+2), a3 = activationWords(4*unit+3);
 #else
@@ -130,13 +146,21 @@ void ENTRY(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         sumA = activationSum8(a2, sumA);
         sumA = activationSum8(a3, sumA);
 #endif
-        acc = contribute(row, unit, a0, a1, a2, a3, sumA, acc);
+        float2 t = unitTerms(row, unit, a0, a1, a2, a3, sumA);
+        if (TPC == 32) {
+            // UNITS is a multiple of 32: every thread has a unit at every step
+            float2 other = float2(WaveReadLaneAt(t.x, (lane + 16) & 31), WaveReadLaneAt(t.y, (lane + 16) & 31));
+            if (lane < 16) acc = addUnit(addUnit(acc, t), other);
+        }
+        else acc = addUnit(acc, t);
     }
-    acc = acc + WaveReadLaneAt(acc, (lane + 16) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 8) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 4) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 2) & 31);
-    acc = acc + WaveReadLaneAt(acc, (lane + 1) & 31);
+    // The tree over the 16 accumulators (threads lane < 16); thread t < w ends each step with its node (threads past
+    // it hold values that are never read)
+    uint base = (thread.x & (SIMD_WIDTH - 1)) - lane;
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 8) & 15));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 4) & 15));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 2) & 15));
+    acc = acc + WaveReadLaneAt(acc, base + ((lane + 1) & 15));
     if (lane == 0) {
 #if defined(KV_PROJECTION)
         output[row] = half(acc);

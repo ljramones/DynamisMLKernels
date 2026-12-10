@@ -1,5 +1,7 @@
-// One real-checkpoint decode row. Each set of 32 lanes computes one up/gate pair with the
-// original SKINNY unit assignment and addition tree. Both components use the same FP16 inputs.
+// One real-checkpoint decode row. Each set of TPC threads computes one up/gate pair in the SKINNY order (contract v2
+// C2.1: unit u to accumulator u % 16, each in order, then a fixed tree at strides 8, 4, 2, 1). TPC = 32 (paired, the
+// default) holds accumulator t in thread t < 16 and takes thread t + 16's term of the next unit by a subgroup shuffle;
+// TPC = 16 holds one accumulator per thread. Both components use the same FP16 inputs.
 #include "quant_common.slang"
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint4> activations;
@@ -10,7 +12,8 @@
 static const uint K = 4096;
 static const uint N = 14336;
 static const uint PARAM_VECTORS = N * K / 32;  // 32 nibble codes per uint4
-static const uint LANES = 32;
+// Threads per up/gate pair: 32 (paired) or 16; result-preserving
+[vk::constant_id(4)] const uint TPC = 16;
 static const uint THREADS = 256;
 groupshared float2 partial[THREADS];
 
@@ -30,11 +33,12 @@ float2 subblockScale(uint4 p, uint subblock)
 void gemm_q4k_fused_up_gate(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     // A fixed projection has one row of workgroups. Every lane takes this guard together.
-    if (group.y != 0 || group.z != 0 || group.x >= N / (THREADS / LANES)) return;
-    uint lid = local.x, lane = lid % LANES;
-    uint column = group.x * (THREADS / LANES) + lid / LANES;
+    if (group.y != 0 || group.z != 0 || group.x >= N / (THREADS / TPC)) return;
+    uint lid = local.x, lane = lid % TPC;
+    uint column = group.x * (THREADS / TPC) + lid / TPC;
+    // Accumulator `lane` (TPC = 32: thread lane < 16 only)
     float2 acc = 0.0f;
-    for (uint unit = lane; unit < K / 32; unit += LANES)
+    for (uint unit = lane; unit < K / 32; unit += TPC)
     {
         uint address = column * (K / 32) + unit;
         uint4 upCodes = upWeights[address], gateCodes = gateWeights[address];
@@ -58,10 +62,18 @@ void gemm_q4k_fused_up_gate(uint3 group : SV_GroupID, uint3 local : SV_GroupThre
         }
         float2 scaled = float2(upScale.x, gateScale.x) * dotPair;
         float2 correction = float2(upScale.y, gateScale.y) * sumA;
-        acc = acc + (scaled - correction);
+        float2 term = scaled - correction;
+        if (TPC == 32)
+        {
+            // K / 32 = 128 units, a multiple of 32: every thread has a unit at every step
+            float2 next = float2(WaveReadLaneAt(term.x, (lane + 16) & 31), WaveReadLaneAt(term.y, (lane + 16) & 31));
+            if (lane < 16) acc = (acc + term) + next;
+        }
+        else acc = acc + term;
     }
+    // The fixed tree over the 16 accumulators (threads lane < 16)
     partial[lid] = acc;
-    for (uint w = LANES / 2; w > 0; w /= 2)
+    for (uint w = 8; w > 0; w /= 2)
     {
         GroupMemoryBarrierWithGroupSync();
         if (lane < w) partial[lid] = partial[lid] + partial[lid + w];

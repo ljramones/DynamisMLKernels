@@ -16,7 +16,10 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 class MetalQuantizedTest extends QuantizedConformance {
     @Override protected GpuProvider provider() { return new org.dynamisengine.gpu.metal.MetalProvider(); }
 
-    @Test void packedDownMatchesFixedOrderWithResidual() {
+    /** In every thread mapping the device has. */
+    @Test void packedDownMatchesFixedOrderWithResidual() { forEachMapping(this::packedDownMatchesFixedOrderWithResidualInMapping); }
+
+    private void packedDownMatchesFixedOrderWithResidualInMapping() {
         Assumptions.assumeTrue("Apple M4 Max".equals(device.adapter().name()) && device.adapter().coreCount() == 40);
         var input = GemmF16.Input.FP16;
         var skinny = QuantizedGemm.Algorithm.SKINNY;
@@ -64,7 +67,10 @@ class MetalQuantizedTest extends QuantizedConformance {
         }
     }
 
-    @Test void packedKvMatchesCpuAndHonoursForcedAndReproducibleRouting() {
+    /** In every thread mapping the device has. */
+    @Test void packedKvMatchesCpuAndHonoursForcedAndReproducibleRouting() { forEachMapping(this::packedKvMatchesCpuAndHonoursForcedAndReproducibleRoutingInMapping); }
+
+    private void packedKvMatchesCpuAndHonoursForcedAndReproducibleRoutingInMapping() {
         Assumptions.assumeTrue("Apple M4 Max".equals(device.adapter().name()) && device.adapter().coreCount() == 40);
         var shape = GemmF16.Shape.ofTransposedB(1, 1024, 4096, 1, 0);
         var scaled = GemmF16.Shape.ofTransposedB(1, 1024, 4096, 0.5f, 0);
@@ -108,7 +114,10 @@ class MetalQuantizedTest extends QuantizedConformance {
         }
     }
 
-    @Test void ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFences() {
+    /** In every thread mapping the device has. */
+    @Test void ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFences() { forEachMapping(this::ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFencesInMapping); }
+
+    private void ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFencesInMapping() {
         Assumptions.assumeTrue("Apple M4 Max".equals(device.adapter().name()) && device.adapter().coreCount() == 40);
         var shape = GemmF16.Shape.ofTransposedB(1, 4096, 14336, 1, 0);
         var small = GemmF16.Shape.ofTransposedB(1, 1, shape.k(), 0.5f, 0);
@@ -160,14 +169,17 @@ class MetalQuantizedTest extends QuantizedConformance {
                         assertArrayEquals(new byte[Math.toIntExact(c.bytes())], original.bytes());
                         var out = ByteBuffer.wrap(edited.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
                         for (int i = 0; i < w.rows(); i++)
-                            assertEquals(i < QuantizedGemm.SKINNY_COLUMNS ? expected[0] : (short) 0xc200, out.get(i));
+                            assertEquals(i < QuantizedGemm.skinnyColumns(QuantizedGemm.threadsFor(device.capabilities())) ? expected[0] : (short) 0xc200, out.get(i));
                     }
                 }
             }
         }
     }
 
-    @Test void fixedProjectionRecordingValidatesRangesAndIgnoresOversizedGroupCoordinates() {
+    /** In every thread mapping the device has. */
+    @Test void fixedProjectionRecordingValidatesRangesAndIgnoresOversizedGroupCoordinates() { forEachMapping(this::fixedProjectionRecordingValidatesRangesAndIgnoresOversizedGroupCoordinatesInMapping); }
+
+    private void fixedProjectionRecordingValidatesRangesAndIgnoresOversizedGroupCoordinatesInMapping() {
         Assumptions.assumeTrue("Apple M4 Max".equals(device.adapter().name()) && device.adapter().coreCount() == 40);
         var shape = GemmF16.Shape.ofTransposedB(1, 4096, 14336, 1, 0);
         var w = new QuantizedMatrix(QuantizedMatrix.Format.Q6K, 256, shape.n(), shape.k());
