@@ -101,7 +101,7 @@ class MlxAttentionForkProbe extends PrefillAttentionAnchorProbe {
         for (String v : names) pipelines.put(v, pipeline(v));
         var report = new StringBuilder("MLX-FORK steady us per call (rounds to 1%) | max |diff| against AttentionF16\n");
         boolean first = true;
-        try (var today = AttentionF16.create(device, Precision.FP16)) {
+        try (var today = AttentionF16.create(device, Precision.FP16); var c25 = PrefillAttention.create(device)) {
             for (int[] cell : cells()) {
                 int rows = cell[0], keys = cell[1];
                 if (rows % BQ != 0 || keys % BK != 0) throw new IllegalArgumentException("the fork is instantiated for aligned cells: " + rows + ":" + keys);
@@ -126,6 +126,12 @@ class MlxAttentionForkProbe extends PrefillAttentionAnchorProbe {
                             worst = Math.max(worst, diff);
                             calls.put(entry.getKey(), call);
                         }
+                        // C2.5 as shipped (the paged adaptation of this kernel): checked like the variants, then timed
+                        Consumer<GpuCommandEncoder> paged = e -> c25.encode(e, gq, f.cache(), 0, f.sequence(), go, HEADS, rows, 0, scale);
+                        float pagedDiff = maxDiff(paged, go, ref);
+                        assertTrue(pagedDiff <= TOLERANCE, "c25 at " + rows + ":" + keys + " differs from AttentionF16 by " + pagedDiff);
+                        worst = Math.max(worst, pagedDiff);
+                        calls.put("c25", paged);
                         var shape = new AttentionF16.Shape(HEADS, rows, keys, D, scale, true, KV_HEADS, keys);
                         calls.put("today", e -> today.encode(e, gq, f.cache(), 0, f.sequence(), ref, shape));   // same session, same harness
                         if (first) {

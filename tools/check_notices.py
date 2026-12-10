@@ -1,12 +1,13 @@
 """Check that third-party licence notices travel with DynamisMLKernels' sources and artifacts.
 
 Without arguments it checks the source tree:
-  - THIRD-PARTY-NOTICES carries llama.cpp's MIT copyright and permission notice;
-  - every file derived from llama.cpp (src/main/metal and the generated kernels-metal/) carries it too;
+  - THIRD-PARTY-NOTICES carries llama.cpp's and MLX's MIT copyright and permission notices;
+  - every derived file (src/main/metal and the generated kernels-metal/) carries its source's notice: attn_decode_* is
+    derived from llama.cpp (C2.4), attn_prefill_* from MLX (C2.5);
   - the build copies LICENSE and THIRD-PARTY-NOTICES into every jar's META-INF.
 With --jar JAR..., it checks built jars (scripts/package-release.py runs it on the release):
   - each has META-INF/LICENSE and META-INF/THIRD-PARTY-NOTICES equal to the repository's files;
-  - every kernels-metal/*.metal entry carries the notice.
+  - every kernels-metal/*.metal entry carries its source's notice.
 """
 import argparse
 from pathlib import Path
@@ -16,28 +17,42 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 COPYRIGHT = "Copyright (c) 2023-2026 The ggml authors"
+MLX_COPYRIGHT = "Copyright © 2023 Apple Inc."
 PERMISSION = ("The above copyright notice and this permission notice shall be included in all\n"
               "copies or substantial portions of the Software.")
 METAL_SOURCES = ROOT / "dynamis-ml-kernels-gpu/src/main/metal"
 METAL_KERNELS = ROOT / "dynamis-ml-kernels-gpu/src/main/resources/org/dynamisengine/nn/gpu/primitives/kernels-metal"
+# Derived files by name prefix: the project and copyright line whose notice each carries.
+SOURCES = {"attn_decode": ("llama.cpp", COPYRIGHT), "attn_prefill": ("MLX", MLX_COPYRIGHT)}
 
 
-def carries_notice(text):
+def carries_notice(text, copyright=COPYRIGHT):
     # source comments prefix each line with "//   "; compare the words only
     words = " ".join(line.lstrip("/ ").strip() for line in text.splitlines())
-    return " ".join(COPYRIGHT.split()) in words and " ".join(PERMISSION.split()) in words
+    return " ".join(copyright.split()) in words and " ".join(PERMISSION.split()) in words
+
+
+def source_of(name):
+    """(project, copyright) of a derived Metal file, by its name."""
+    for prefix, source in SOURCES.items():
+        if name.startswith(prefix):
+            return source
+    raise SystemExit(f"{name}: not a known derived kernel (expected a prefix in {sorted(SOURCES)})")
 
 
 def check_sources():
     problems = []
     notices = ROOT / "THIRD-PARTY-NOTICES"
-    if not notices.is_file() or not carries_notice(notices.read_text(encoding="utf-8")):
-        problems.append("THIRD-PARTY-NOTICES is missing llama.cpp's MIT notice")
+    text = notices.read_text(encoding="utf-8") if notices.is_file() else ""
+    problems += [f"THIRD-PARTY-NOTICES is missing {project}'s MIT notice"
+                 for project, copyright in SOURCES.values() if not carries_notice(text, copyright)]
     derived = sorted(METAL_SOURCES.glob("*.metal")) + sorted(METAL_KERNELS.glob("*.metal"))
     if not derived:
-        problems.append("no llama.cpp-derived Metal files found")
-    problems += [f"{f.relative_to(ROOT)} does not carry llama.cpp's MIT notice"
-                 for f in derived if not carries_notice(f.read_text(encoding="utf-8"))]
+        problems.append("no derived Metal files found")
+    for f in derived:
+        project, copyright = source_of(f.name)
+        if not carries_notice(f.read_text(encoding="utf-8"), copyright):
+            problems.append(f"{f.relative_to(ROOT)} does not carry {project}'s MIT notice")
     pom = ET.parse(ROOT / "pom.xml").getroot()
     shipped = {i.text for r in pom.findall(".//{*}resource") if (r.findtext("{*}targetPath") or "") == "META-INF"
                for i in r.findall(".//{*}include")}
@@ -58,8 +73,9 @@ def check_jars(jars):
                 elif z.read(entry) != data:
                     problems.append(f"{Path(jar).name}: {entry} differs from the repository's {name}")
             for entry in sorted(n for n in names if "/kernels-metal/" in n and n.endswith(".metal")):
-                if not carries_notice(z.read(entry).decode("utf-8")):
-                    problems.append(f"{Path(jar).name}: {entry} does not carry llama.cpp's MIT notice")
+                project, copyright = source_of(entry.rsplit("/", 1)[-1])
+                if not carries_notice(z.read(entry).decode("utf-8"), copyright):
+                    problems.append(f"{Path(jar).name}: {entry} does not carry {project}'s MIT notice")
     return problems
 
 

@@ -46,4 +46,4 @@ Details: [docs/primitives.md](docs/primitives.md) (GPU kernels) and [docs/cpu-ke
 
 ## Licence
 
-Apache 2.0 ([LICENSE](LICENSE)). The Metal decode-attention kernels (`dynamis-ml-kernels-gpu/src/main/metal`) are derived from llama.cpp under the MIT licence; its notice is in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), which ships in every jar's `META-INF` and in the release bundle.
+Apache 2.0 ([LICENSE](LICENSE)). Two sets of Metal kernels in `dynamis-ml-kernels-gpu/src/main/metal` are derived from MIT-licensed projects: decode attention (`attn_decode_metal.metal`, C2.4) from llama.cpp, and default-mode prefill attention (`attn_prefill_metal.metal`, C2.5) from MLX, regenerated from an MLX v0.32.5 checkout by `tools/make_prefill_source.py`. Their notices are in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), which ships in every jar's `META-INF` and in the release bundle; `tools/check_notices.py` checks each derived file for its own source's notice.
