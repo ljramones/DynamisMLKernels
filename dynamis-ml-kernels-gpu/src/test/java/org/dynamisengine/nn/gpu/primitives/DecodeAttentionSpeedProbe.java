@@ -40,7 +40,7 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
         int[] rowCounts = {1, 4, 8, 16};
         for (int keys : new int[] {4096, 32768}) {
             try (var f = fill(8, 128, keys, r.split()); var today = AttentionF16.create(device, Precision.FP16);
-                 var scratch = buffer(DecodeAttention.partialsBytes(32, 16, 128))) {
+                 var scratch = buffer(4L * 16 * 32 * DecodeAttention.GROUPS * 130)) {
                 for (int i = 0; i < rowCounts.length; i++) {
                     int rows = rowCounts[i];
                     var q = queries(32, rows, 128, r.split());
@@ -86,7 +86,7 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
         float scale = (float) (1 / Math.sqrt(128));
         for (String cell : cells.split(",")) {
             int keys = Integer.parseInt(cell.split(":")[0]), rows = Integer.parseInt(cell.split(":")[1]);
-            try (var f = fill(8, 128, keys, r.split()); var scratch = buffer(DecodeAttention.partialsBytes(32, 16, 128))) {
+            try (var f = fill(8, 128, keys, r.split()); var scratch = buffer(4L * 16 * 32 * DecodeAttention.GROUPS * 130)) {
                 var q = queries(32, rows, 128, r.split());
                 var qb = java.nio.ByteBuffer.allocate(2 * 32 * rows * 128).order(java.nio.ByteOrder.LITTLE_ENDIAN);
                 for (short[][] h : q) for (short[] row : h) for (short x : row) qb.putShort(x);

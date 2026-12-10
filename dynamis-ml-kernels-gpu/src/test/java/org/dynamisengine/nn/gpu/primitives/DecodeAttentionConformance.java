@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
  * and every row is independent of the pass it is in: a row inside a 1–16-row pass equals the same row computed alone,
  * including passes whose rows straddle an NSG threshold. Every test runs in every implementation and mapping the
  * device has ({@link #mappings}): on Metal the adapted llama.cpp kernels with one, two and the table's rows per group,
- * and the Slang kernels; elsewhere the Slang kernels.
+ * the Slang kernels and the portable ones; elsewhere those of the Slang and portable kernels the device runs.
  */
 abstract class DecodeAttentionConformance {
     protected abstract GpuProvider provider();
@@ -251,14 +251,19 @@ abstract class DecodeAttentionConformance {
         }
 
         @Override public String toString() {
-            return kernels == DecodeAttention.Kernels.SLANG ? "slang" : "metal, rows per group " + (rowsPerGroup == 0 ? "by table" : rowsPerGroup);
+            return switch (kernels) {
+                case SLANG -> "slang";
+                case PORTABLE -> "portable";
+                case METAL -> "metal, rows per group " + (rowsPerGroup == 0 ? "by table" : rowsPerGroup);
+            };
         }
     }
 
     /** The mappings this device runs (the test is skipped when there are none). */
     List<Mapping> mappings() {
         List<Mapping> all = List.of(new Mapping(DecodeAttention.Kernels.METAL, 0), new Mapping(DecodeAttention.Kernels.METAL, 1),
-                new Mapping(DecodeAttention.Kernels.METAL, 2), new Mapping(DecodeAttention.Kernels.SLANG, 0));
+                new Mapping(DecodeAttention.Kernels.METAL, 2), new Mapping(DecodeAttention.Kernels.SLANG, 0),
+                new Mapping(DecodeAttention.Kernels.PORTABLE, 0));
         List<Mapping> runs = new ArrayList<>();
         for (var m : all) {
             m.apply(() -> {

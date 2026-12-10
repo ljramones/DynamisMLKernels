@@ -36,9 +36,12 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
  *   <li><b>Metal:</b> llama.cpp's kernels adapted to the contract ({@code src/main/metal/attn_decode_metal.metal}, MIT;
  *       see THIRD-PARTY-NOTICES). A group takes one or two rows of one NSG class ({@link #rowsPerGroup}, llama.cpp's
  *       tuned choice; the mapping is outside the contract).
- *   <li><b>Elsewhere:</b> the Slang kernels {@code attn_decode3_*}, one row per group. They need 32-wide subgroups (a
- *       portable variant is still to come), and their conformance also runs on Metal, so they cannot drift.
+ *   <li><b>Fixed 32-wide subgroups</b> (Vulkan): the Slang kernels {@code attn_decode3_*}, one row per group.
+ *   <li><b>Elsewhere</b> (MoltenVK, lavapipe): the portable Slang kernels {@code attn_decode3p_*}, without subgroup
+ *       operations: a 32-thread workgroup per stream, exchanges through group memory, the same order.
  * </ul>
+ * Every implementation's conformance also runs on Metal, so none can drift. C2.4 is defined with fused multiply-adds, so
+ * a device without one ({@code GpuCapabilities.FUSED_FMA}; lavapipe rounds fma twice) is not supported.
  */
 public final class DecodeAttention implements AutoCloseable {
     /** C2.4 (Larry, 2026-12-09): keys per chunk, and the groups of streams (workgroups). */
@@ -54,10 +57,10 @@ public final class DecodeAttention implements AutoCloseable {
     /** The row's streams: 32 * NSG(n); chunk c goes to stream c mod streams, group t / NSG, sub-stream t mod NSG. */
     public static int streams(int keys) { return GROUPS * subStreams(keys); }
 
-    /** The implementations: llama.cpp's kernels adapted to C2.4 (Metal), or the Slang kernels (32-wide subgroups). */
-    enum Kernels { METAL, SLANG }
+    /** The implementations: llama.cpp's kernels adapted to C2.4 (Metal), the Slang kernels (32-wide subgroups), the portable ones. */
+    enum Kernels { METAL, SLANG, PORTABLE }
 
-    /** Test override of the implementation ({@code dynamismlkernels.attention.kernels}: metal or slang); null: by backend. */
+    /** Test override of the implementation ({@code dynamismlkernels.attention.kernels}: metal, slang or portable); null: by device. */
     static volatile Kernels kernelsOverride = parse(System.getProperty("dynamismlkernels.attention.kernels"));
     /** Test override of the Metal kernels' rows per group ({@code dynamismlkernels.attention.rowsPerGroup}: 1 or 2); 0: the table. */
     static volatile int rowsOverride = Integer.getInteger("dynamismlkernels.attention.rowsPerGroup", 0);
@@ -84,13 +87,16 @@ public final class DecodeAttention implements AutoCloseable {
         this.device = device;
         boolean metal = device.adapter().backend() == Backend.METAL;
         var override = kernelsOverride;
-        this.kernels = override != null ? override : metal ? Kernels.METAL : Kernels.SLANG;
         var caps = device.capabilities();
-        boolean simd32 = caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32
-                && caps.shaderFeatures().containsAll(SUBGROUPS) && caps.dataTypes().contains(GpuCapabilities.FP16);
-        this.supported = kernels == Kernels.METAL
-                ? metal && simd32 && caps.maxGroupThreads() >= 1024 && caps.maxGroupSize().x() >= 1024
-                : simd32 && caps.maxGroupThreads() >= 288 && caps.maxGroupSize().x() >= 288;
+        boolean fixed32 = caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32 && caps.shaderFeatures().containsAll(SUBGROUPS);
+        this.kernels = override != null ? override : metal ? Kernels.METAL : fixed32 ? Kernels.SLANG : Kernels.PORTABLE;
+        boolean fp16 = caps.dataTypes().contains(GpuCapabilities.FP16), fused = caps.shaderFeatures().contains(GpuCapabilities.FUSED_FMA);
+        boolean simd32 = caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32 && caps.shaderFeatures().containsAll(SUBGROUPS) && fp16;
+        this.supported = fused && switch (kernels) {
+            case METAL -> metal && simd32 && caps.maxGroupThreads() >= 1024 && caps.maxGroupSize().x() >= 1024;
+            case SLANG -> simd32 && caps.maxGroupThreads() >= 288 && caps.maxGroupSize().x() >= 288;
+            case PORTABLE -> fp16 && caps.maxGroupThreads() >= 32 && caps.maxGroupSize().x() >= 32;
+        };
     }
 
     /** Decode attention on {@code device}, FP16 output, with the software exp (bit-identical to {@link #reference}). */
@@ -98,7 +104,7 @@ public final class DecodeAttention implements AutoCloseable {
         return new DecodeAttention(java.util.Objects.requireNonNull(device, "device"));
     }
 
-    /** Whether this device runs the kernels: Metal, or 32-wide subgroups with shuffle and arithmetic for the Slang ones. */
+    /** Whether this device runs the kernels (each implementation's needs, and a fused fma). */
     public boolean supported() { return supported; }
 
     /** The implementation in use. */
@@ -115,7 +121,7 @@ public final class DecodeAttention implements AutoCloseable {
             GpuBuffer o, int heads, int queries, int window, float scale) {
         if (closed) throw new IllegalStateException("closed");
         if (!supported) throw new ComputeException(ComputeException.Code.UNSUPPORTED,
-                "C2.4 decode attention needs Metal, or 32-wide subgroups with shuffle and arithmetic");
+                "C2.4 decode attention needs a fused fma and Metal, 32-wide subgroups or the portable kernels' features");
         var c = cache.config();
         int kvHeads = c.kvHeads(), d = c.headDim(), keys = sequence.tokens();
         if (d != 64 && d != 128 && d != 256) throw new IllegalArgumentException("head dimension must be 64, 128 or 256: " + d);
@@ -129,9 +135,12 @@ public final class DecodeAttention implements AutoCloseable {
         }
     }
 
-    /** The FP32 partials scratch a pass needs: {@code queries * heads * 32 * (headDim + 2)} floats. */
-    public static long partialsBytes(int heads, int queries, int headDim) {
-        return 4L * queries * heads * GROUPS * (headDim + 2);
+    /**
+     * The FP32 partials scratch a pass needs: {@code queries * heads * slots * (headDim + 2)} floats, with 32 slots (one
+     * per workgroup) for the Metal and Slang kernels and 128 (one per stream) for the portable ones.
+     */
+    public long partialsBytes(int heads, int queries, int headDim) {
+        return 4L * queries * heads * (kernels == Kernels.PORTABLE ? 4 * GROUPS : GROUPS) * (headDim + 2);
     }
 
     /**
@@ -142,7 +151,7 @@ public final class DecodeAttention implements AutoCloseable {
             GpuBuffer o, int heads, int queries, int window, float scale, GpuBuffer partials) {
         if (closed) throw new IllegalStateException("closed");
         if (!supported) throw new ComputeException(ComputeException.Code.UNSUPPORTED,
-                "C2.4 decode attention needs Metal, or 32-wide subgroups with shuffle and arithmetic");
+                "C2.4 decode attention needs a fused fma and Metal, 32-wide subgroups or the portable kernels' features");
         var c = cache.config();
         int kvHeads = c.kvHeads(), d = c.headDim(), keys = sequence.tokens();
         if (d != 64 && d != 128 && d != 256) throw new IllegalArgumentException("head dimension must be 64, 128 or 256: " + d);
@@ -168,6 +177,17 @@ public final class DecodeAttention implements AutoCloseable {
                         metalParams(ParameterLayout.of(METAL_KERNELS, "attn_decode_metal_reduce_" + d), heads, kvHeads, queries, keys, scale,
                                 c.pageSize(), window, 0),
                         new Dimensions(heads, queries, 1), "attention.combine.v2");
+            } else if (kernels == Kernels.PORTABLE) {
+                var block = ParameterLayout.of(GemmF16.KERNELS, "attn_decode3p_" + d);
+                for (var s : plan(keys, queries, window, 1)) {
+                    encoder.dispatch(portableStream(d), buffers,
+                            portableParams(block, heads, kvHeads, queries, keys, scale, c.pageSize(), window, s.first(), s.nsg()),
+                            new Dimensions(GROUPS * s.nsg(), heads, s.groups()), "attention.decode.v2");
+                }
+                encoder.dispatch(portableMerge(d), Map.of(0, partials, 1, o),
+                        portableParams(ParameterLayout.of(GemmF16.KERNELS, "attn_decode3p_merge_" + d), heads, kvHeads, queries, keys, scale,
+                                c.pageSize(), window, 0, 0),
+                        new Dimensions(queries, heads, 1), "attention.combine.v2");
             } else {
                 var block = ParameterLayout.of(GemmF16.KERNELS, "attn_decode3_" + d + "_1");
                 for (var s : plan(keys, queries, window, 1)) {
@@ -245,6 +265,12 @@ public final class DecodeAttention implements AutoCloseable {
                 .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).bytes();
     }
 
+    private static byte[] portableParams(ParameterLayout layout, int heads, int kvHeads, int queries, int keys, float scale, int pageSize,
+            int window, int rowFirst, int nsg) {
+        return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys)
+                .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).u32("nsg", nsg).bytes();
+    }
+
     private static byte[] slangParams(ParameterLayout layout, int heads, int kvHeads, int queries, int keys, int d, float scale, int pageSize,
             int window, int rowFirst) {
         return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys).u32("headDim", d)
@@ -262,6 +288,18 @@ public final class DecodeAttention implements AutoCloseable {
         String name = "attn_decode_metal_reduce_" + d;
         return pipelines.computeIfAbsent(name, key -> device.pipeline(METAL_KERNELS.pipeline(name, MERGE,
                 Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), SUBGROUPS)));
+    }
+
+    GpuComputePipeline portableStream(int d) {
+        String name = "attn_decode3p_" + d;
+        return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
+                Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), Set.of())));
+    }
+
+    GpuComputePipeline portableMerge(int d) {
+        String name = "attn_decode3p_merge_" + d;
+        return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, MERGE,
+                Set.of(GpuCapabilities.FP32), Set.of())));
     }
 
     GpuComputePipeline slangStream(int d, int nsg) {
