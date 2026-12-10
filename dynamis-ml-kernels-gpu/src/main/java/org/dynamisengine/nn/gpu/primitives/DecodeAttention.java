@@ -144,14 +144,14 @@ public final class DecodeAttention implements AutoCloseable {
                 .u32("partSize", 0).u32("partStride", 0).u32("partShift", 0).bytes();
     }
 
-    private GpuComputePipeline stream(int d, int nsg) {
+    GpuComputePipeline stream(int d, int nsg) {
         String name = "attn_decode3_" + d + "_" + nsg;
         return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
                 Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
                 Map.of("REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
     }
 
-    private GpuComputePipeline merge(int d) {
+    GpuComputePipeline merge(int d) {
         String name = "attn_decode3_merge_" + d;
         return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, MERGE,
                 Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
