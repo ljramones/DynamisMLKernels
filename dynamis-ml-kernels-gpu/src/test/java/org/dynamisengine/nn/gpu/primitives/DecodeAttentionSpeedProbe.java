@@ -32,7 +32,7 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
         for (int keys : new int[] {4096, 32768}) {
             try (var f = fill(8, 128, keys, r.split()); var today = AttentionF16.create(device, Precision.FP16);
                  var v2 = DecodeAttention.create(device, false)) {
-                for (int rows : new int[] {1, 4, 16}) {
+                for (int rows : new int[] {1, 4, 8, 16}) {
                     var q = queries(32, rows, 128, r.split());
                     var qb = java.nio.ByteBuffer.allocate(2 * 32 * rows * 128).order(java.nio.ByteOrder.LITTLE_ENDIAN);
                     for (short[][] h : q) for (short[] row : h) for (short x : row) qb.putShort(x);
@@ -46,7 +46,12 @@ class DecodeAttentionSpeedProbe extends DecodeAttentionConformance {
                         report.append(String.format(Locale.ROOT, "%5d %4d | %8.1f (%s) | %8.1f (%s) | %.2f%n", keys, rows, t0, todayPath[0], t2, v2Path[0], t2 / t0));
                         double w0 = wall(e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape));
                         double w2 = wall(e -> v2.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, (float) (1 / Math.sqrt(128))));
-                        report.append(String.format(Locale.ROOT, "      wall clock (llama.cpp's method): today %8.1f | v2 %8.1f | %.2f%n", w0, w2, w2 / w0));
+                        double ws;
+                        try (var exact = DecodeAttention.create(device, true)) {
+                            ws = wall(e -> exact.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, (float) (1 / Math.sqrt(128))));
+                        }
+                        report.append(String.format(Locale.ROOT, "      wall clock: today %8.1f | v2 device exp %8.1f | v2 software exp %8.1f (software/device %.3f)%n",
+                                w0, w2, ws, ws / w2));
                     }
                 }
             }
