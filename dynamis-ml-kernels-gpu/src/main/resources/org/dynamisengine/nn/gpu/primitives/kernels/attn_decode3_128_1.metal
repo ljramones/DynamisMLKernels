@@ -50,21 +50,9 @@ uint decode2WindowStart_0(const Decode2Params_0 constant* p_1, uint n_0)
     return _S3;
 }
 
-float attnLo_0(uint w_0)
+float4 h4_0(half4 w_0)
 {
-    return (as_type<half>((ushort)((w_0 & 65535U))));
-}
-
-float attnHi_0(uint w_1)
-{
-    return (as_type<half>((ushort)((w_1 >> 16U))));
-}
-
-float4 h4_0(uint2 w_2)
-{
-    uint _S4 = w_2.x;
-    uint _S5 = w_2.y;
-    return float4(attnLo_0(_S4), attnHi_0(_S4), attnLo_0(_S5), attnHi_0(_S5));
+    return float4(w_0);
 }
 
 constant uint fc_REPRODUCIBLE_MATH_0 [[function_constant(2)]];
@@ -75,37 +63,37 @@ float jmax_0(float a_0, float b_0)
     {
         return a_0;
     }
-    bool _S6;
+    bool _S4;
     if(a_0 == 0.0)
     {
-        _S6 = b_0 == 0.0;
+        _S4 = b_0 == 0.0;
     }
     else
     {
-        _S6 = false;
+        _S4 = false;
     }
-    if(_S6)
+    if(_S4)
     {
-        _S6 = (as_type<uint>((a_0))) == 2147483648U;
+        _S4 = (as_type<uint>((a_0))) == 2147483648U;
     }
     else
     {
-        _S6 = false;
+        _S4 = false;
     }
-    if(_S6)
+    if(_S4)
     {
         return b_0;
     }
-    float _S7;
+    float _S5;
     if(a_0 >= b_0)
     {
-        _S7 = a_0;
+        _S5 = a_0;
     }
     else
     {
-        _S7 = b_0;
+        _S5 = b_0;
     }
-    return _S7;
+    return _S5;
 }
 
 float jmin_0(float a_1, float b_1)
@@ -114,37 +102,37 @@ float jmin_0(float a_1, float b_1)
     {
         return a_1;
     }
-    bool _S8;
+    bool _S6;
     if(a_1 == 0.0)
     {
-        _S8 = b_1 == 0.0;
+        _S6 = b_1 == 0.0;
     }
     else
     {
-        _S8 = false;
+        _S6 = false;
     }
-    if(_S8)
+    if(_S6)
     {
-        _S8 = (as_type<uint>((b_1))) == 2147483648U;
+        _S6 = (as_type<uint>((b_1))) == 2147483648U;
     }
     else
     {
-        _S8 = false;
+        _S6 = false;
     }
-    if(_S8)
+    if(_S6)
     {
         return b_1;
     }
-    float _S9;
+    float _S7;
     if(a_1 <= b_1)
     {
-        _S9 = a_1;
+        _S7 = a_1;
     }
     else
     {
-        _S9 = b_1;
+        _S7 = b_1;
     }
-    return _S9;
+    return _S7;
 }
 
 float reproducibleExp_0(float x_0)
@@ -159,60 +147,60 @@ float reproducibleExp_0(float x_0)
 
 float attentionExp_0(float x_1)
 {
-    float _S10;
+    float _S8;
     if(REPRODUCIBLE_MATH_0 != 0U)
     {
-        _S10 = reproducibleExp_0(x_1);
+        _S8 = reproducibleExp_0(x_1);
     }
     else
     {
-        _S10 = exp(x_1);
+        _S8 = exp(x_1);
     }
-    return _S10;
+    return _S8;
 }
 
 float decodeExp_0(float x_2)
 {
-    float _S11;
+    float _S9;
     if(x_2 < -70.0)
     {
-        _S11 = 0.0;
+        _S9 = 0.0;
     }
     else
     {
-        _S11 = attentionExp_0(x_2);
+        _S9 = attentionExp_0(x_2);
     }
-    return _S11;
+    return _S9;
 }
 
 float bfly32_0(float x_3, uint lane_0)
 {
-    float _S12 = (simd_shuffle((x_3), ushort((int(lane_0 ^ 16U)))));
-    float _S13 = x_3 + _S12;
-    float _S14 = (simd_shuffle((_S13), ushort((int(lane_0 ^ 8U)))));
+    float _S10 = (simd_shuffle_xor((x_3), ushort((16U))));
+    float _S11 = x_3 + _S10;
+    float _S12 = (simd_shuffle_xor((_S11), ushort((8U))));
+    float _S13 = _S11 + _S12;
+    float _S14 = (simd_shuffle_xor((_S13), ushort((4U))));
     float _S15 = _S13 + _S14;
-    float _S16 = (simd_shuffle((_S15), ushort((int(lane_0 ^ 4U)))));
+    float _S16 = (simd_shuffle_xor((_S15), ushort((2U))));
     float _S17 = _S15 + _S16;
-    float _S18 = (simd_shuffle((_S17), ushort((int(lane_0 ^ 2U)))));
-    float _S19 = _S17 + _S18;
-    float _S20 = (simd_shuffle((_S19), ushort((int(lane_0 ^ 1U)))));
-    return _S19 + _S20;
+    float _S18 = (simd_shuffle_xor((_S17), ushort((1U))));
+    return _S17 + _S18;
 }
 
 struct KernelContext_0
 {
     Decode2Params_0 constant* p_2;
-    uint2 device* q_0;
+    half4 device* q_0;
     uint device* table_0;
-    uint2 device* k_1;
-    uint2 device* v_0;
+    half4 device* k_1;
+    half4 device* v_0;
     float device* partials_0;
     array<float, int(1)> threadgroup* sM_0;
     array<float, int(1)> threadgroup* sS_0;
     array<array<float, int(128)>, int(1)> threadgroup* sO_0;
 };
 
-[[kernel]] void attn_decode3_128_1(uint3 group_0 [[threadgroup_position_in_grid]], uint3 local_0 [[thread_position_in_threadgroup]], Decode2Params_0 constant* p_3 [[buffer(5)]], uint2 device* q_1 [[buffer(0)]], uint device* table_1 [[buffer(4)]], uint2 device* k_2 [[buffer(1)]], uint2 device* v_1 [[buffer(2)]], float device* partials_1 [[buffer(3)]])
+[[kernel]] void attn_decode3_128_1(uint3 group_0 [[threadgroup_position_in_grid]], uint3 local_0 [[thread_position_in_threadgroup]], Decode2Params_0 constant* p_3 [[buffer(5)]], half4 device* q_1 [[buffer(0)]], uint device* table_1 [[buffer(4)]], half4 device* k_2 [[buffer(1)]], half4 device* v_1 [[buffer(2)]], float device* partials_1 [[buffer(3)]])
 {
     thread KernelContext_0 kernelContext_0;
     (&kernelContext_0)->p_2 = p_3;
@@ -233,28 +221,28 @@ struct KernelContext_0
     uint iwg_0 = group_0.x;
     uint head_0 = group_0.y;
     uint row_1 = p_3->rowFirst_0 + group_0.z;
-    uint _S21 = p_3->heads_0 / p_3->kvHeads_0;
-    uint _S22 = head_0 / _S21;
-    uint _S23 = decode2Keys_0((&kernelContext_0)->p_2, row_1);
-    uint _S24 = decode2WindowStart_0((&kernelContext_0)->p_2, _S23);
+    uint _S19 = p_3->heads_0 / p_3->kvHeads_0;
+    uint _S20 = head_0 / _S19;
+    uint _S21 = decode2Keys_0((&kernelContext_0)->p_2, row_1);
+    uint _S22 = decode2WindowStart_0((&kernelContext_0)->p_2, _S21);
     uint h_0 = lane_1 / 16U;
-    uint _S25 = lane_1 % 16U;
-    float _S26 = (as_type<float>((4286578688U)));
+    uint _S23 = lane_1 % 16U;
+    float _S24 = (as_type<float>((4286578688U)));
     thread array<float4, int(2)> qb_0;
-    qb_0[0U] = h4_0(*((&kernelContext_0)->q_0+((head_0 * (&kernelContext_0)->p_2->queries_0 + row_1) * 32U + _S25)));
-    qb_0[1U] = h4_0(*((&kernelContext_0)->q_0+((head_0 * (&kernelContext_0)->p_2->queries_0 + row_1) * 32U + 16U + _S25)));
-    float _S27 = (as_type<float>((4278190079U)));
+    qb_0[0U] = h4_0(*((&kernelContext_0)->q_0+((head_0 * (&kernelContext_0)->p_2->queries_0 + row_1) * 32U + _S23)));
+    qb_0[1U] = h4_0(*((&kernelContext_0)->q_0+((head_0 * (&kernelContext_0)->p_2->queries_0 + row_1) * 32U + 16U + _S23)));
+    float _S25 = (as_type<float>((4278190079U)));
     thread array<float4, int(2)> O_0;
-    float4 _S28 = float4(0.0, 0.0, 0.0, 0.0);
-    O_0[0U] = _S28;
-    O_0[1U] = _S28;
-    uint _S29 = (_S23 + 32U - 1U) / 32U;
+    float4 _S26 = float4(0.0, 0.0, 0.0, 0.0);
+    O_0[0U] = _S26;
+    O_0[1U] = _S26;
+    uint _S27 = (_S21 + 32U - 1U) / 32U;
     uint c_1 = iwg_0 + sg_0;
-    float M_0 = _S27;
+    float M_0 = _S25;
     float S_0 = 0.0;
     for(;;)
     {
-        if(c_1 < _S29)
+        if(c_1 < _S27)
         {
         }
         else
@@ -262,34 +250,30 @@ struct KernelContext_0
             break;
         }
         uint base_0 = c_1 * 32U;
-        uint _S30 = max(base_0, _S24);
-        uint _S31 = min(base_0 + 32U, _S23);
-        if(_S30 >= _S31)
+        uint _S28 = max(base_0, _S22);
+        uint _S29 = min(base_0 + 32U, _S21);
+        if(_S28 >= _S29)
         {
             c_1 = c_1 + 32U;
             continue;
         }
-        uint _S32 = base_0 / (&kernelContext_0)->p_2->pageSize_0;
-        uint _S33 = (*((&kernelContext_0)->table_0+_S32) * p_3->kvHeads_0 + _S22) * (&kernelContext_0)->p_2->pageSize_0;
-        uint _S34 = base_0 % (&kernelContext_0)->p_2->pageSize_0;
-        uint _S35 = (_S33 + _S34) * 32U;
-        uint _S36 = _S23 - 1U - base_0;
-        uint _S37 = _S35 + min(h_0, _S36) * 32U;
-        float4 kb_0 = h4_0(*((&kernelContext_0)->k_1+(_S37 + _S25)));
-        float4 kb_1 = h4_0(*((&kernelContext_0)->k_1+(_S37 + 16U + _S25)));
+        uint _S30 = base_0 / (&kernelContext_0)->p_2->pageSize_0;
+        uint _S31 = (*((&kernelContext_0)->table_0+_S30) * p_3->kvHeads_0 + _S20) * (&kernelContext_0)->p_2->pageSize_0;
+        uint _S32 = base_0 % (&kernelContext_0)->p_2->pageSize_0;
+        uint _S33 = (_S31 + _S32) * 32U;
+        uint _S34 = _S21 - 1U - base_0;
+        uint _S35 = _S33 + min(h_0, _S34) * 32U;
+        float4 kb_0 = h4_0(*((&kernelContext_0)->k_1+(_S35 + _S23)));
+        float4 kb_1 = h4_0(*((&kernelContext_0)->k_1+(_S35 + 16U + _S23)));
         float a_2 = fma(kb_1.w, qb_0[1U].w, fma(kb_1.z, qb_0[1U].z, fma(kb_1.y, qb_0[1U].y, fma(kb_1.x, qb_0[1U].x, fma(kb_0.w, qb_0[0U].w, fma(kb_0.z, qb_0[0U].z, fma(kb_0.y, qb_0[0U].y, fma(kb_0.x, qb_0[0U].x, 0.0))))))));
-        int _S38 = int((lane_1 + 8U) & 31U);
-        float _S39 = (simd_shuffle((a_2), ushort((_S38))));
-        float a_3 = a_2 + _S39;
-        int _S40 = int((lane_1 + 4U) & 31U);
-        float _S41 = (simd_shuffle((a_3), ushort((_S40))));
-        float a_4 = a_3 + _S41;
-        int _S42 = int((lane_1 + 2U) & 31U);
-        float _S43 = (simd_shuffle((a_4), ushort((_S42))));
-        float a_5 = a_4 + _S43;
-        int _S44 = int((lane_1 + 1U) & 31U);
-        float _S45 = (simd_shuffle((a_5), ushort((_S44))));
-        float a_6 = a_5 + _S45;
+        float _S36 = (simd_shuffle_down((a_2), ushort((8U))));
+        float a_3 = a_2 + _S36;
+        float _S37 = (simd_shuffle_down((a_3), ushort((4U))));
+        float a_4 = a_3 + _S37;
+        float _S38 = (simd_shuffle_down((a_4), ushort((2U))));
+        float a_5 = a_4 + _S38;
+        float _S39 = (simd_shuffle_down((a_5), ushort((1U))));
+        float a_6 = a_5 + _S39;
         float even_0 = (simd_shuffle((a_6), ushort((int(0)))));
         float odd_0 = (simd_shuffle((a_6), ushort((int(16)))));
         float sj_0;
@@ -299,7 +283,7 @@ struct KernelContext_0
         }
         else
         {
-            sj_0 = _S26;
+            sj_0 = _S24;
         }
         float sj_1;
         if(lane_1 == 1U)
@@ -310,19 +294,19 @@ struct KernelContext_0
         {
             sj_1 = sj_0;
         }
-        uint _S46 = 2U + h_0;
-        uint _S47 = _S35 + min(_S46, _S36) * 32U;
-        float4 kb_2 = h4_0(*((&kernelContext_0)->k_1+(_S47 + _S25)));
-        float4 kb_3 = h4_0(*((&kernelContext_0)->k_1+(_S47 + 16U + _S25)));
+        uint _S40 = 2U + h_0;
+        uint _S41 = _S33 + min(_S40, _S34) * 32U;
+        float4 kb_2 = h4_0(*((&kernelContext_0)->k_1+(_S41 + _S23)));
+        float4 kb_3 = h4_0(*((&kernelContext_0)->k_1+(_S41 + 16U + _S23)));
         float a_7 = fma(kb_3.w, qb_0[1U].w, fma(kb_3.z, qb_0[1U].z, fma(kb_3.y, qb_0[1U].y, fma(kb_3.x, qb_0[1U].x, fma(kb_2.w, qb_0[0U].w, fma(kb_2.z, qb_0[0U].z, fma(kb_2.y, qb_0[0U].y, fma(kb_2.x, qb_0[0U].x, 0.0))))))));
-        float _S48 = (simd_shuffle((a_7), ushort((_S38))));
-        float a_8 = a_7 + _S48;
-        float _S49 = (simd_shuffle((a_8), ushort((_S40))));
-        float a_9 = a_8 + _S49;
-        float _S50 = (simd_shuffle((a_9), ushort((_S42))));
-        float a_10 = a_9 + _S50;
-        float _S51 = (simd_shuffle((a_10), ushort((_S44))));
-        float a_11 = a_10 + _S51;
+        float _S42 = (simd_shuffle_down((a_7), ushort((8U))));
+        float a_8 = a_7 + _S42;
+        float _S43 = (simd_shuffle_down((a_8), ushort((4U))));
+        float a_9 = a_8 + _S43;
+        float _S44 = (simd_shuffle_down((a_9), ushort((2U))));
+        float a_10 = a_9 + _S44;
+        float _S45 = (simd_shuffle_down((a_10), ushort((1U))));
+        float a_11 = a_10 + _S45;
         float even_1 = (simd_shuffle((a_11), ushort((int(0)))));
         float odd_1 = (simd_shuffle((a_11), ushort((int(16)))));
         float sj_2;
@@ -343,19 +327,19 @@ struct KernelContext_0
         {
             sj_3 = sj_2;
         }
-        uint _S52 = 4U + h_0;
-        uint _S53 = _S35 + min(_S52, _S36) * 32U;
-        float4 kb_4 = h4_0(*((&kernelContext_0)->k_1+(_S53 + _S25)));
-        float4 kb_5 = h4_0(*((&kernelContext_0)->k_1+(_S53 + 16U + _S25)));
+        uint _S46 = 4U + h_0;
+        uint _S47 = _S33 + min(_S46, _S34) * 32U;
+        float4 kb_4 = h4_0(*((&kernelContext_0)->k_1+(_S47 + _S23)));
+        float4 kb_5 = h4_0(*((&kernelContext_0)->k_1+(_S47 + 16U + _S23)));
         float a_12 = fma(kb_5.w, qb_0[1U].w, fma(kb_5.z, qb_0[1U].z, fma(kb_5.y, qb_0[1U].y, fma(kb_5.x, qb_0[1U].x, fma(kb_4.w, qb_0[0U].w, fma(kb_4.z, qb_0[0U].z, fma(kb_4.y, qb_0[0U].y, fma(kb_4.x, qb_0[0U].x, 0.0))))))));
-        float _S54 = (simd_shuffle((a_12), ushort((_S38))));
-        float a_13 = a_12 + _S54;
-        float _S55 = (simd_shuffle((a_13), ushort((_S40))));
-        float a_14 = a_13 + _S55;
-        float _S56 = (simd_shuffle((a_14), ushort((_S42))));
-        float a_15 = a_14 + _S56;
-        float _S57 = (simd_shuffle((a_15), ushort((_S44))));
-        float a_16 = a_15 + _S57;
+        float _S48 = (simd_shuffle_down((a_12), ushort((8U))));
+        float a_13 = a_12 + _S48;
+        float _S49 = (simd_shuffle_down((a_13), ushort((4U))));
+        float a_14 = a_13 + _S49;
+        float _S50 = (simd_shuffle_down((a_14), ushort((2U))));
+        float a_15 = a_14 + _S50;
+        float _S51 = (simd_shuffle_down((a_15), ushort((1U))));
+        float a_16 = a_15 + _S51;
         float even_2 = (simd_shuffle((a_16), ushort((int(0)))));
         float odd_2 = (simd_shuffle((a_16), ushort((int(16)))));
         float sj_4;
@@ -376,19 +360,19 @@ struct KernelContext_0
         {
             sj_5 = sj_4;
         }
-        uint _S58 = 6U + h_0;
-        uint _S59 = _S35 + min(_S58, _S36) * 32U;
-        float4 kb_6 = h4_0(*((&kernelContext_0)->k_1+(_S59 + _S25)));
-        float4 kb_7 = h4_0(*((&kernelContext_0)->k_1+(_S59 + 16U + _S25)));
+        uint _S52 = 6U + h_0;
+        uint _S53 = _S33 + min(_S52, _S34) * 32U;
+        float4 kb_6 = h4_0(*((&kernelContext_0)->k_1+(_S53 + _S23)));
+        float4 kb_7 = h4_0(*((&kernelContext_0)->k_1+(_S53 + 16U + _S23)));
         float a_17 = fma(kb_7.w, qb_0[1U].w, fma(kb_7.z, qb_0[1U].z, fma(kb_7.y, qb_0[1U].y, fma(kb_7.x, qb_0[1U].x, fma(kb_6.w, qb_0[0U].w, fma(kb_6.z, qb_0[0U].z, fma(kb_6.y, qb_0[0U].y, fma(kb_6.x, qb_0[0U].x, 0.0))))))));
-        float _S60 = (simd_shuffle((a_17), ushort((_S38))));
-        float a_18 = a_17 + _S60;
-        float _S61 = (simd_shuffle((a_18), ushort((_S40))));
-        float a_19 = a_18 + _S61;
-        float _S62 = (simd_shuffle((a_19), ushort((_S42))));
-        float a_20 = a_19 + _S62;
-        float _S63 = (simd_shuffle((a_20), ushort((_S44))));
-        float a_21 = a_20 + _S63;
+        float _S54 = (simd_shuffle_down((a_17), ushort((8U))));
+        float a_18 = a_17 + _S54;
+        float _S55 = (simd_shuffle_down((a_18), ushort((4U))));
+        float a_19 = a_18 + _S55;
+        float _S56 = (simd_shuffle_down((a_19), ushort((2U))));
+        float a_20 = a_19 + _S56;
+        float _S57 = (simd_shuffle_down((a_20), ushort((1U))));
+        float a_21 = a_20 + _S57;
         float even_3 = (simd_shuffle((a_21), ushort((int(0)))));
         float odd_3 = (simd_shuffle((a_21), ushort((int(16)))));
         float sj_6;
@@ -409,19 +393,19 @@ struct KernelContext_0
         {
             sj_7 = sj_6;
         }
-        uint _S64 = 8U + h_0;
-        uint _S65 = _S35 + min(_S64, _S36) * 32U;
-        float4 kb_8 = h4_0(*((&kernelContext_0)->k_1+(_S65 + _S25)));
-        float4 kb_9 = h4_0(*((&kernelContext_0)->k_1+(_S65 + 16U + _S25)));
+        uint _S58 = 8U + h_0;
+        uint _S59 = _S33 + min(_S58, _S34) * 32U;
+        float4 kb_8 = h4_0(*((&kernelContext_0)->k_1+(_S59 + _S23)));
+        float4 kb_9 = h4_0(*((&kernelContext_0)->k_1+(_S59 + 16U + _S23)));
         float a_22 = fma(kb_9.w, qb_0[1U].w, fma(kb_9.z, qb_0[1U].z, fma(kb_9.y, qb_0[1U].y, fma(kb_9.x, qb_0[1U].x, fma(kb_8.w, qb_0[0U].w, fma(kb_8.z, qb_0[0U].z, fma(kb_8.y, qb_0[0U].y, fma(kb_8.x, qb_0[0U].x, 0.0))))))));
-        float _S66 = (simd_shuffle((a_22), ushort((_S38))));
-        float a_23 = a_22 + _S66;
-        float _S67 = (simd_shuffle((a_23), ushort((_S40))));
-        float a_24 = a_23 + _S67;
-        float _S68 = (simd_shuffle((a_24), ushort((_S42))));
-        float a_25 = a_24 + _S68;
-        float _S69 = (simd_shuffle((a_25), ushort((_S44))));
-        float a_26 = a_25 + _S69;
+        float _S60 = (simd_shuffle_down((a_22), ushort((8U))));
+        float a_23 = a_22 + _S60;
+        float _S61 = (simd_shuffle_down((a_23), ushort((4U))));
+        float a_24 = a_23 + _S61;
+        float _S62 = (simd_shuffle_down((a_24), ushort((2U))));
+        float a_25 = a_24 + _S62;
+        float _S63 = (simd_shuffle_down((a_25), ushort((1U))));
+        float a_26 = a_25 + _S63;
         float even_4 = (simd_shuffle((a_26), ushort((int(0)))));
         float odd_4 = (simd_shuffle((a_26), ushort((int(16)))));
         float sj_8;
@@ -442,19 +426,19 @@ struct KernelContext_0
         {
             sj_9 = sj_8;
         }
-        uint _S70 = 10U + h_0;
-        uint _S71 = _S35 + min(_S70, _S36) * 32U;
-        float4 kb_10 = h4_0(*((&kernelContext_0)->k_1+(_S71 + _S25)));
-        float4 kb_11 = h4_0(*((&kernelContext_0)->k_1+(_S71 + 16U + _S25)));
+        uint _S64 = 10U + h_0;
+        uint _S65 = _S33 + min(_S64, _S34) * 32U;
+        float4 kb_10 = h4_0(*((&kernelContext_0)->k_1+(_S65 + _S23)));
+        float4 kb_11 = h4_0(*((&kernelContext_0)->k_1+(_S65 + 16U + _S23)));
         float a_27 = fma(kb_11.w, qb_0[1U].w, fma(kb_11.z, qb_0[1U].z, fma(kb_11.y, qb_0[1U].y, fma(kb_11.x, qb_0[1U].x, fma(kb_10.w, qb_0[0U].w, fma(kb_10.z, qb_0[0U].z, fma(kb_10.y, qb_0[0U].y, fma(kb_10.x, qb_0[0U].x, 0.0))))))));
-        float _S72 = (simd_shuffle((a_27), ushort((_S38))));
-        float a_28 = a_27 + _S72;
-        float _S73 = (simd_shuffle((a_28), ushort((_S40))));
-        float a_29 = a_28 + _S73;
-        float _S74 = (simd_shuffle((a_29), ushort((_S42))));
-        float a_30 = a_29 + _S74;
-        float _S75 = (simd_shuffle((a_30), ushort((_S44))));
-        float a_31 = a_30 + _S75;
+        float _S66 = (simd_shuffle_down((a_27), ushort((8U))));
+        float a_28 = a_27 + _S66;
+        float _S67 = (simd_shuffle_down((a_28), ushort((4U))));
+        float a_29 = a_28 + _S67;
+        float _S68 = (simd_shuffle_down((a_29), ushort((2U))));
+        float a_30 = a_29 + _S68;
+        float _S69 = (simd_shuffle_down((a_30), ushort((1U))));
+        float a_31 = a_30 + _S69;
         float even_5 = (simd_shuffle((a_31), ushort((int(0)))));
         float odd_5 = (simd_shuffle((a_31), ushort((int(16)))));
         float sj_10;
@@ -475,19 +459,19 @@ struct KernelContext_0
         {
             sj_11 = sj_10;
         }
-        uint _S76 = 12U + h_0;
-        uint _S77 = _S35 + min(_S76, _S36) * 32U;
-        float4 kb_12 = h4_0(*((&kernelContext_0)->k_1+(_S77 + _S25)));
-        float4 kb_13 = h4_0(*((&kernelContext_0)->k_1+(_S77 + 16U + _S25)));
+        uint _S70 = 12U + h_0;
+        uint _S71 = _S33 + min(_S70, _S34) * 32U;
+        float4 kb_12 = h4_0(*((&kernelContext_0)->k_1+(_S71 + _S23)));
+        float4 kb_13 = h4_0(*((&kernelContext_0)->k_1+(_S71 + 16U + _S23)));
         float a_32 = fma(kb_13.w, qb_0[1U].w, fma(kb_13.z, qb_0[1U].z, fma(kb_13.y, qb_0[1U].y, fma(kb_13.x, qb_0[1U].x, fma(kb_12.w, qb_0[0U].w, fma(kb_12.z, qb_0[0U].z, fma(kb_12.y, qb_0[0U].y, fma(kb_12.x, qb_0[0U].x, 0.0))))))));
-        float _S78 = (simd_shuffle((a_32), ushort((_S38))));
-        float a_33 = a_32 + _S78;
-        float _S79 = (simd_shuffle((a_33), ushort((_S40))));
-        float a_34 = a_33 + _S79;
-        float _S80 = (simd_shuffle((a_34), ushort((_S42))));
-        float a_35 = a_34 + _S80;
-        float _S81 = (simd_shuffle((a_35), ushort((_S44))));
-        float a_36 = a_35 + _S81;
+        float _S72 = (simd_shuffle_down((a_32), ushort((8U))));
+        float a_33 = a_32 + _S72;
+        float _S73 = (simd_shuffle_down((a_33), ushort((4U))));
+        float a_34 = a_33 + _S73;
+        float _S74 = (simd_shuffle_down((a_34), ushort((2U))));
+        float a_35 = a_34 + _S74;
+        float _S75 = (simd_shuffle_down((a_35), ushort((1U))));
+        float a_36 = a_35 + _S75;
         float even_6 = (simd_shuffle((a_36), ushort((int(0)))));
         float odd_6 = (simd_shuffle((a_36), ushort((int(16)))));
         float sj_12;
@@ -508,19 +492,19 @@ struct KernelContext_0
         {
             sj_13 = sj_12;
         }
-        uint _S82 = 14U + h_0;
-        uint _S83 = _S35 + min(_S82, _S36) * 32U;
-        float4 kb_14 = h4_0(*((&kernelContext_0)->k_1+(_S83 + _S25)));
-        float4 kb_15 = h4_0(*((&kernelContext_0)->k_1+(_S83 + 16U + _S25)));
+        uint _S76 = 14U + h_0;
+        uint _S77 = _S33 + min(_S76, _S34) * 32U;
+        float4 kb_14 = h4_0(*((&kernelContext_0)->k_1+(_S77 + _S23)));
+        float4 kb_15 = h4_0(*((&kernelContext_0)->k_1+(_S77 + 16U + _S23)));
         float a_37 = fma(kb_15.w, qb_0[1U].w, fma(kb_15.z, qb_0[1U].z, fma(kb_15.y, qb_0[1U].y, fma(kb_15.x, qb_0[1U].x, fma(kb_14.w, qb_0[0U].w, fma(kb_14.z, qb_0[0U].z, fma(kb_14.y, qb_0[0U].y, fma(kb_14.x, qb_0[0U].x, 0.0))))))));
-        float _S84 = (simd_shuffle((a_37), ushort((_S38))));
-        float a_38 = a_37 + _S84;
-        float _S85 = (simd_shuffle((a_38), ushort((_S40))));
-        float a_39 = a_38 + _S85;
-        float _S86 = (simd_shuffle((a_39), ushort((_S42))));
-        float a_40 = a_39 + _S86;
-        float _S87 = (simd_shuffle((a_40), ushort((_S44))));
-        float a_41 = a_40 + _S87;
+        float _S78 = (simd_shuffle_down((a_37), ushort((8U))));
+        float a_38 = a_37 + _S78;
+        float _S79 = (simd_shuffle_down((a_38), ushort((4U))));
+        float a_39 = a_38 + _S79;
+        float _S80 = (simd_shuffle_down((a_39), ushort((2U))));
+        float a_40 = a_39 + _S80;
+        float _S81 = (simd_shuffle_down((a_40), ushort((1U))));
+        float a_41 = a_40 + _S81;
         float even_7 = (simd_shuffle((a_41), ushort((int(0)))));
         float odd_7 = (simd_shuffle((a_41), ushort((int(16)))));
         float sj_14;
@@ -541,19 +525,19 @@ struct KernelContext_0
         {
             sj_15 = sj_14;
         }
-        uint _S88 = 16U + h_0;
-        uint _S89 = _S35 + min(_S88, _S36) * 32U;
-        float4 kb_16 = h4_0(*((&kernelContext_0)->k_1+(_S89 + _S25)));
-        float4 kb_17 = h4_0(*((&kernelContext_0)->k_1+(_S89 + 16U + _S25)));
+        uint _S82 = 16U + h_0;
+        uint _S83 = _S33 + min(_S82, _S34) * 32U;
+        float4 kb_16 = h4_0(*((&kernelContext_0)->k_1+(_S83 + _S23)));
+        float4 kb_17 = h4_0(*((&kernelContext_0)->k_1+(_S83 + 16U + _S23)));
         float a_42 = fma(kb_17.w, qb_0[1U].w, fma(kb_17.z, qb_0[1U].z, fma(kb_17.y, qb_0[1U].y, fma(kb_17.x, qb_0[1U].x, fma(kb_16.w, qb_0[0U].w, fma(kb_16.z, qb_0[0U].z, fma(kb_16.y, qb_0[0U].y, fma(kb_16.x, qb_0[0U].x, 0.0))))))));
-        float _S90 = (simd_shuffle((a_42), ushort((_S38))));
-        float a_43 = a_42 + _S90;
-        float _S91 = (simd_shuffle((a_43), ushort((_S40))));
-        float a_44 = a_43 + _S91;
-        float _S92 = (simd_shuffle((a_44), ushort((_S42))));
-        float a_45 = a_44 + _S92;
-        float _S93 = (simd_shuffle((a_45), ushort((_S44))));
-        float a_46 = a_45 + _S93;
+        float _S84 = (simd_shuffle_down((a_42), ushort((8U))));
+        float a_43 = a_42 + _S84;
+        float _S85 = (simd_shuffle_down((a_43), ushort((4U))));
+        float a_44 = a_43 + _S85;
+        float _S86 = (simd_shuffle_down((a_44), ushort((2U))));
+        float a_45 = a_44 + _S86;
+        float _S87 = (simd_shuffle_down((a_45), ushort((1U))));
+        float a_46 = a_45 + _S87;
         float even_8 = (simd_shuffle((a_46), ushort((int(0)))));
         float odd_8 = (simd_shuffle((a_46), ushort((int(16)))));
         float sj_16;
@@ -574,19 +558,19 @@ struct KernelContext_0
         {
             sj_17 = sj_16;
         }
-        uint _S94 = 18U + h_0;
-        uint _S95 = _S35 + min(_S94, _S36) * 32U;
-        float4 kb_18 = h4_0(*((&kernelContext_0)->k_1+(_S95 + _S25)));
-        float4 kb_19 = h4_0(*((&kernelContext_0)->k_1+(_S95 + 16U + _S25)));
+        uint _S88 = 18U + h_0;
+        uint _S89 = _S33 + min(_S88, _S34) * 32U;
+        float4 kb_18 = h4_0(*((&kernelContext_0)->k_1+(_S89 + _S23)));
+        float4 kb_19 = h4_0(*((&kernelContext_0)->k_1+(_S89 + 16U + _S23)));
         float a_47 = fma(kb_19.w, qb_0[1U].w, fma(kb_19.z, qb_0[1U].z, fma(kb_19.y, qb_0[1U].y, fma(kb_19.x, qb_0[1U].x, fma(kb_18.w, qb_0[0U].w, fma(kb_18.z, qb_0[0U].z, fma(kb_18.y, qb_0[0U].y, fma(kb_18.x, qb_0[0U].x, 0.0))))))));
-        float _S96 = (simd_shuffle((a_47), ushort((_S38))));
-        float a_48 = a_47 + _S96;
-        float _S97 = (simd_shuffle((a_48), ushort((_S40))));
-        float a_49 = a_48 + _S97;
-        float _S98 = (simd_shuffle((a_49), ushort((_S42))));
-        float a_50 = a_49 + _S98;
-        float _S99 = (simd_shuffle((a_50), ushort((_S44))));
-        float a_51 = a_50 + _S99;
+        float _S90 = (simd_shuffle_down((a_47), ushort((8U))));
+        float a_48 = a_47 + _S90;
+        float _S91 = (simd_shuffle_down((a_48), ushort((4U))));
+        float a_49 = a_48 + _S91;
+        float _S92 = (simd_shuffle_down((a_49), ushort((2U))));
+        float a_50 = a_49 + _S92;
+        float _S93 = (simd_shuffle_down((a_50), ushort((1U))));
+        float a_51 = a_50 + _S93;
         float even_9 = (simd_shuffle((a_51), ushort((int(0)))));
         float odd_9 = (simd_shuffle((a_51), ushort((int(16)))));
         float sj_18;
@@ -607,19 +591,19 @@ struct KernelContext_0
         {
             sj_19 = sj_18;
         }
-        uint _S100 = 20U + h_0;
-        uint _S101 = _S35 + min(_S100, _S36) * 32U;
-        float4 kb_20 = h4_0(*((&kernelContext_0)->k_1+(_S101 + _S25)));
-        float4 kb_21 = h4_0(*((&kernelContext_0)->k_1+(_S101 + 16U + _S25)));
+        uint _S94 = 20U + h_0;
+        uint _S95 = _S33 + min(_S94, _S34) * 32U;
+        float4 kb_20 = h4_0(*((&kernelContext_0)->k_1+(_S95 + _S23)));
+        float4 kb_21 = h4_0(*((&kernelContext_0)->k_1+(_S95 + 16U + _S23)));
         float a_52 = fma(kb_21.w, qb_0[1U].w, fma(kb_21.z, qb_0[1U].z, fma(kb_21.y, qb_0[1U].y, fma(kb_21.x, qb_0[1U].x, fma(kb_20.w, qb_0[0U].w, fma(kb_20.z, qb_0[0U].z, fma(kb_20.y, qb_0[0U].y, fma(kb_20.x, qb_0[0U].x, 0.0))))))));
-        float _S102 = (simd_shuffle((a_52), ushort((_S38))));
-        float a_53 = a_52 + _S102;
-        float _S103 = (simd_shuffle((a_53), ushort((_S40))));
-        float a_54 = a_53 + _S103;
-        float _S104 = (simd_shuffle((a_54), ushort((_S42))));
-        float a_55 = a_54 + _S104;
-        float _S105 = (simd_shuffle((a_55), ushort((_S44))));
-        float a_56 = a_55 + _S105;
+        float _S96 = (simd_shuffle_down((a_52), ushort((8U))));
+        float a_53 = a_52 + _S96;
+        float _S97 = (simd_shuffle_down((a_53), ushort((4U))));
+        float a_54 = a_53 + _S97;
+        float _S98 = (simd_shuffle_down((a_54), ushort((2U))));
+        float a_55 = a_54 + _S98;
+        float _S99 = (simd_shuffle_down((a_55), ushort((1U))));
+        float a_56 = a_55 + _S99;
         float even_10 = (simd_shuffle((a_56), ushort((int(0)))));
         float odd_10 = (simd_shuffle((a_56), ushort((int(16)))));
         float sj_20;
@@ -640,19 +624,19 @@ struct KernelContext_0
         {
             sj_21 = sj_20;
         }
-        uint _S106 = 22U + h_0;
-        uint _S107 = _S35 + min(_S106, _S36) * 32U;
-        float4 kb_22 = h4_0(*((&kernelContext_0)->k_1+(_S107 + _S25)));
-        float4 kb_23 = h4_0(*((&kernelContext_0)->k_1+(_S107 + 16U + _S25)));
+        uint _S100 = 22U + h_0;
+        uint _S101 = _S33 + min(_S100, _S34) * 32U;
+        float4 kb_22 = h4_0(*((&kernelContext_0)->k_1+(_S101 + _S23)));
+        float4 kb_23 = h4_0(*((&kernelContext_0)->k_1+(_S101 + 16U + _S23)));
         float a_57 = fma(kb_23.w, qb_0[1U].w, fma(kb_23.z, qb_0[1U].z, fma(kb_23.y, qb_0[1U].y, fma(kb_23.x, qb_0[1U].x, fma(kb_22.w, qb_0[0U].w, fma(kb_22.z, qb_0[0U].z, fma(kb_22.y, qb_0[0U].y, fma(kb_22.x, qb_0[0U].x, 0.0))))))));
-        float _S108 = (simd_shuffle((a_57), ushort((_S38))));
-        float a_58 = a_57 + _S108;
-        float _S109 = (simd_shuffle((a_58), ushort((_S40))));
-        float a_59 = a_58 + _S109;
-        float _S110 = (simd_shuffle((a_59), ushort((_S42))));
-        float a_60 = a_59 + _S110;
-        float _S111 = (simd_shuffle((a_60), ushort((_S44))));
-        float a_61 = a_60 + _S111;
+        float _S102 = (simd_shuffle_down((a_57), ushort((8U))));
+        float a_58 = a_57 + _S102;
+        float _S103 = (simd_shuffle_down((a_58), ushort((4U))));
+        float a_59 = a_58 + _S103;
+        float _S104 = (simd_shuffle_down((a_59), ushort((2U))));
+        float a_60 = a_59 + _S104;
+        float _S105 = (simd_shuffle_down((a_60), ushort((1U))));
+        float a_61 = a_60 + _S105;
         float even_11 = (simd_shuffle((a_61), ushort((int(0)))));
         float odd_11 = (simd_shuffle((a_61), ushort((int(16)))));
         float sj_22;
@@ -673,19 +657,19 @@ struct KernelContext_0
         {
             sj_23 = sj_22;
         }
-        uint _S112 = 24U + h_0;
-        uint _S113 = _S35 + min(_S112, _S36) * 32U;
-        float4 kb_24 = h4_0(*((&kernelContext_0)->k_1+(_S113 + _S25)));
-        float4 kb_25 = h4_0(*((&kernelContext_0)->k_1+(_S113 + 16U + _S25)));
+        uint _S106 = 24U + h_0;
+        uint _S107 = _S33 + min(_S106, _S34) * 32U;
+        float4 kb_24 = h4_0(*((&kernelContext_0)->k_1+(_S107 + _S23)));
+        float4 kb_25 = h4_0(*((&kernelContext_0)->k_1+(_S107 + 16U + _S23)));
         float a_62 = fma(kb_25.w, qb_0[1U].w, fma(kb_25.z, qb_0[1U].z, fma(kb_25.y, qb_0[1U].y, fma(kb_25.x, qb_0[1U].x, fma(kb_24.w, qb_0[0U].w, fma(kb_24.z, qb_0[0U].z, fma(kb_24.y, qb_0[0U].y, fma(kb_24.x, qb_0[0U].x, 0.0))))))));
-        float _S114 = (simd_shuffle((a_62), ushort((_S38))));
-        float a_63 = a_62 + _S114;
-        float _S115 = (simd_shuffle((a_63), ushort((_S40))));
-        float a_64 = a_63 + _S115;
-        float _S116 = (simd_shuffle((a_64), ushort((_S42))));
-        float a_65 = a_64 + _S116;
-        float _S117 = (simd_shuffle((a_65), ushort((_S44))));
-        float a_66 = a_65 + _S117;
+        float _S108 = (simd_shuffle_down((a_62), ushort((8U))));
+        float a_63 = a_62 + _S108;
+        float _S109 = (simd_shuffle_down((a_63), ushort((4U))));
+        float a_64 = a_63 + _S109;
+        float _S110 = (simd_shuffle_down((a_64), ushort((2U))));
+        float a_65 = a_64 + _S110;
+        float _S111 = (simd_shuffle_down((a_65), ushort((1U))));
+        float a_66 = a_65 + _S111;
         float even_12 = (simd_shuffle((a_66), ushort((int(0)))));
         float odd_12 = (simd_shuffle((a_66), ushort((int(16)))));
         float sj_24;
@@ -706,19 +690,19 @@ struct KernelContext_0
         {
             sj_25 = sj_24;
         }
-        uint _S118 = 26U + h_0;
-        uint _S119 = _S35 + min(_S118, _S36) * 32U;
-        float4 kb_26 = h4_0(*((&kernelContext_0)->k_1+(_S119 + _S25)));
-        float4 kb_27 = h4_0(*((&kernelContext_0)->k_1+(_S119 + 16U + _S25)));
+        uint _S112 = 26U + h_0;
+        uint _S113 = _S33 + min(_S112, _S34) * 32U;
+        float4 kb_26 = h4_0(*((&kernelContext_0)->k_1+(_S113 + _S23)));
+        float4 kb_27 = h4_0(*((&kernelContext_0)->k_1+(_S113 + 16U + _S23)));
         float a_67 = fma(kb_27.w, qb_0[1U].w, fma(kb_27.z, qb_0[1U].z, fma(kb_27.y, qb_0[1U].y, fma(kb_27.x, qb_0[1U].x, fma(kb_26.w, qb_0[0U].w, fma(kb_26.z, qb_0[0U].z, fma(kb_26.y, qb_0[0U].y, fma(kb_26.x, qb_0[0U].x, 0.0))))))));
-        float _S120 = (simd_shuffle((a_67), ushort((_S38))));
-        float a_68 = a_67 + _S120;
-        float _S121 = (simd_shuffle((a_68), ushort((_S40))));
-        float a_69 = a_68 + _S121;
-        float _S122 = (simd_shuffle((a_69), ushort((_S42))));
-        float a_70 = a_69 + _S122;
-        float _S123 = (simd_shuffle((a_70), ushort((_S44))));
-        float a_71 = a_70 + _S123;
+        float _S114 = (simd_shuffle_down((a_67), ushort((8U))));
+        float a_68 = a_67 + _S114;
+        float _S115 = (simd_shuffle_down((a_68), ushort((4U))));
+        float a_69 = a_68 + _S115;
+        float _S116 = (simd_shuffle_down((a_69), ushort((2U))));
+        float a_70 = a_69 + _S116;
+        float _S117 = (simd_shuffle_down((a_70), ushort((1U))));
+        float a_71 = a_70 + _S117;
         float even_13 = (simd_shuffle((a_71), ushort((int(0)))));
         float odd_13 = (simd_shuffle((a_71), ushort((int(16)))));
         float sj_26;
@@ -739,19 +723,19 @@ struct KernelContext_0
         {
             sj_27 = sj_26;
         }
-        uint _S124 = 28U + h_0;
-        uint _S125 = _S35 + min(_S124, _S36) * 32U;
-        float4 kb_28 = h4_0(*((&kernelContext_0)->k_1+(_S125 + _S25)));
-        float4 kb_29 = h4_0(*((&kernelContext_0)->k_1+(_S125 + 16U + _S25)));
+        uint _S118 = 28U + h_0;
+        uint _S119 = _S33 + min(_S118, _S34) * 32U;
+        float4 kb_28 = h4_0(*((&kernelContext_0)->k_1+(_S119 + _S23)));
+        float4 kb_29 = h4_0(*((&kernelContext_0)->k_1+(_S119 + 16U + _S23)));
         float a_72 = fma(kb_29.w, qb_0[1U].w, fma(kb_29.z, qb_0[1U].z, fma(kb_29.y, qb_0[1U].y, fma(kb_29.x, qb_0[1U].x, fma(kb_28.w, qb_0[0U].w, fma(kb_28.z, qb_0[0U].z, fma(kb_28.y, qb_0[0U].y, fma(kb_28.x, qb_0[0U].x, 0.0))))))));
-        float _S126 = (simd_shuffle((a_72), ushort((_S38))));
-        float a_73 = a_72 + _S126;
-        float _S127 = (simd_shuffle((a_73), ushort((_S40))));
-        float a_74 = a_73 + _S127;
-        float _S128 = (simd_shuffle((a_74), ushort((_S42))));
-        float a_75 = a_74 + _S128;
-        float _S129 = (simd_shuffle((a_75), ushort((_S44))));
-        float a_76 = a_75 + _S129;
+        float _S120 = (simd_shuffle_down((a_72), ushort((8U))));
+        float a_73 = a_72 + _S120;
+        float _S121 = (simd_shuffle_down((a_73), ushort((4U))));
+        float a_74 = a_73 + _S121;
+        float _S122 = (simd_shuffle_down((a_74), ushort((2U))));
+        float a_75 = a_74 + _S122;
+        float _S123 = (simd_shuffle_down((a_75), ushort((1U))));
+        float a_76 = a_75 + _S123;
         float even_14 = (simd_shuffle((a_76), ushort((int(0)))));
         float odd_14 = (simd_shuffle((a_76), ushort((int(16)))));
         float sj_28;
@@ -772,19 +756,19 @@ struct KernelContext_0
         {
             sj_29 = sj_28;
         }
-        uint _S130 = 30U + h_0;
-        uint _S131 = _S35 + min(_S130, _S36) * 32U;
-        float4 kb_30 = h4_0(*((&kernelContext_0)->k_1+(_S131 + _S25)));
-        float4 kb_31 = h4_0(*((&kernelContext_0)->k_1+(_S131 + 16U + _S25)));
+        uint _S124 = 30U + h_0;
+        uint _S125 = _S33 + min(_S124, _S34) * 32U;
+        float4 kb_30 = h4_0(*((&kernelContext_0)->k_1+(_S125 + _S23)));
+        float4 kb_31 = h4_0(*((&kernelContext_0)->k_1+(_S125 + 16U + _S23)));
         float a_77 = fma(kb_31.w, qb_0[1U].w, fma(kb_31.z, qb_0[1U].z, fma(kb_31.y, qb_0[1U].y, fma(kb_31.x, qb_0[1U].x, fma(kb_30.w, qb_0[0U].w, fma(kb_30.z, qb_0[0U].z, fma(kb_30.y, qb_0[0U].y, fma(kb_30.x, qb_0[0U].x, 0.0))))))));
-        float _S132 = (simd_shuffle((a_77), ushort((_S38))));
-        float a_78 = a_77 + _S132;
-        float _S133 = (simd_shuffle((a_78), ushort((_S40))));
-        float a_79 = a_78 + _S133;
-        float _S134 = (simd_shuffle((a_79), ushort((_S42))));
-        float a_80 = a_79 + _S134;
-        float _S135 = (simd_shuffle((a_80), ushort((_S44))));
-        float a_81 = a_80 + _S135;
+        float _S126 = (simd_shuffle_down((a_77), ushort((8U))));
+        float a_78 = a_77 + _S126;
+        float _S127 = (simd_shuffle_down((a_78), ushort((4U))));
+        float a_79 = a_78 + _S127;
+        float _S128 = (simd_shuffle_down((a_79), ushort((2U))));
+        float a_80 = a_79 + _S128;
+        float _S129 = (simd_shuffle_down((a_80), ushort((1U))));
+        float a_81 = a_80 + _S129;
         float even_15 = (simd_shuffle((a_81), ushort((int(0)))));
         float odd_15 = (simd_shuffle((a_81), ushort((int(16)))));
         float sj_30;
@@ -806,209 +790,208 @@ struct KernelContext_0
             sj_31 = sj_30;
         }
         uint kj_0 = base_0 + lane_1;
-        bool _S136;
-        if(kj_0 >= _S30)
+        bool _S130;
+        if(kj_0 >= _S28)
         {
-            _S136 = kj_0 < _S31;
+            _S130 = kj_0 < _S29;
         }
         else
         {
-            _S136 = false;
+            _S130 = false;
         }
         float s_0;
-        if(_S136)
+        if(_S130)
         {
             s_0 = fma(sj_31, (&kernelContext_0)->p_2->scale_0, 0.0);
         }
         else
         {
-            s_0 = _S26;
+            s_0 = _S24;
         }
         float m1_0 = simd_max(max(M_0, s_0));
         float ms_0 = decodeExp_0(M_0 - m1_0);
         float pj_0 = decodeExp_0(s_0 - m1_0);
-        float _S137 = S_0 * ms_0;
-        float _S138 = bfly32_0(pj_0, lane_1);
-        float _S139 = _S137 + _S138;
-        float4 _S140 = float4(ms_0) ;
-        O_0[0U] = O_0[0U] * _S140;
-        O_0[1U] = O_0[1U] * _S140;
+        float _S131 = S_0 * ms_0;
+        float _S132 = bfly32_0(pj_0, lane_1);
+        float _S133 = _S131 + _S132;
+        float4 _S134 = float4(ms_0) ;
+        O_0[0U] = O_0[0U] * _S134;
+        O_0[1U] = O_0[1U] * _S134;
         thread array<float4, int(2)> acc_0;
-        acc_0[0U] = _S28;
-        acc_0[1U] = _S28;
+        acc_0[0U] = _S26;
+        acc_0[1U] = _S26;
         uint key_0 = base_0 + h_0;
-        float _S141 = (simd_shuffle((pj_0), ushort((int(h_0)))));
-        if(key_0 < _S23)
+        float _S135 = (simd_shuffle((pj_0), ushort((int(h_0)))));
+        if(key_0 < _S21)
         {
-            uint _S142 = _S35 + h_0 * 32U;
-            float4 _S143 = float4(_S141, _S141, _S141, _S141);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S142 + _S25))), _S143, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S142 + 16U + _S25))), _S143, acc_0[1U]);
+            uint _S136 = _S33 + h_0 * 32U;
+            float4 _S137 = float4(_S135, _S135, _S135, _S135);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S136 + _S23))), _S137, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S136 + 16U + _S23))), _S137, acc_0[1U]);
         }
         uint key_1 = base_0 + 2U + h_0;
-        float _S144 = (simd_shuffle((pj_0), ushort((int(_S46)))));
-        if(key_1 < _S23)
+        float _S138 = (simd_shuffle((pj_0), ushort((int(_S40)))));
+        if(key_1 < _S21)
         {
-            uint _S145 = _S35 + _S46 * 32U;
-            float4 _S146 = float4(_S144, _S144, _S144, _S144);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S145 + _S25))), _S146, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S145 + 16U + _S25))), _S146, acc_0[1U]);
+            uint _S139 = _S33 + _S40 * 32U;
+            float4 _S140 = float4(_S138, _S138, _S138, _S138);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S139 + _S23))), _S140, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S139 + 16U + _S23))), _S140, acc_0[1U]);
         }
         uint key_2 = base_0 + 4U + h_0;
-        float _S147 = (simd_shuffle((pj_0), ushort((int(_S52)))));
-        if(key_2 < _S23)
+        float _S141 = (simd_shuffle((pj_0), ushort((int(_S46)))));
+        if(key_2 < _S21)
         {
-            uint _S148 = _S35 + _S52 * 32U;
-            float4 _S149 = float4(_S147, _S147, _S147, _S147);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S148 + _S25))), _S149, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S148 + 16U + _S25))), _S149, acc_0[1U]);
+            uint _S142 = _S33 + _S46 * 32U;
+            float4 _S143 = float4(_S141, _S141, _S141, _S141);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S142 + _S23))), _S143, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S142 + 16U + _S23))), _S143, acc_0[1U]);
         }
         uint key_3 = base_0 + 6U + h_0;
-        float _S150 = (simd_shuffle((pj_0), ushort((int(_S58)))));
-        if(key_3 < _S23)
+        float _S144 = (simd_shuffle((pj_0), ushort((int(_S52)))));
+        if(key_3 < _S21)
         {
-            uint _S151 = _S35 + _S58 * 32U;
-            float4 _S152 = float4(_S150, _S150, _S150, _S150);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S151 + _S25))), _S152, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S151 + 16U + _S25))), _S152, acc_0[1U]);
+            uint _S145 = _S33 + _S52 * 32U;
+            float4 _S146 = float4(_S144, _S144, _S144, _S144);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S145 + _S23))), _S146, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S145 + 16U + _S23))), _S146, acc_0[1U]);
         }
         uint key_4 = base_0 + 8U + h_0;
-        float _S153 = (simd_shuffle((pj_0), ushort((int(_S64)))));
-        if(key_4 < _S23)
+        float _S147 = (simd_shuffle((pj_0), ushort((int(_S58)))));
+        if(key_4 < _S21)
         {
-            uint _S154 = _S35 + _S64 * 32U;
-            float4 _S155 = float4(_S153, _S153, _S153, _S153);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S154 + _S25))), _S155, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S154 + 16U + _S25))), _S155, acc_0[1U]);
+            uint _S148 = _S33 + _S58 * 32U;
+            float4 _S149 = float4(_S147, _S147, _S147, _S147);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S148 + _S23))), _S149, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S148 + 16U + _S23))), _S149, acc_0[1U]);
         }
         uint key_5 = base_0 + 10U + h_0;
-        float _S156 = (simd_shuffle((pj_0), ushort((int(_S70)))));
-        if(key_5 < _S23)
+        float _S150 = (simd_shuffle((pj_0), ushort((int(_S64)))));
+        if(key_5 < _S21)
         {
-            uint _S157 = _S35 + _S70 * 32U;
-            float4 _S158 = float4(_S156, _S156, _S156, _S156);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S157 + _S25))), _S158, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S157 + 16U + _S25))), _S158, acc_0[1U]);
+            uint _S151 = _S33 + _S64 * 32U;
+            float4 _S152 = float4(_S150, _S150, _S150, _S150);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S151 + _S23))), _S152, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S151 + 16U + _S23))), _S152, acc_0[1U]);
         }
         uint key_6 = base_0 + 12U + h_0;
-        float _S159 = (simd_shuffle((pj_0), ushort((int(_S76)))));
-        if(key_6 < _S23)
+        float _S153 = (simd_shuffle((pj_0), ushort((int(_S70)))));
+        if(key_6 < _S21)
         {
-            uint _S160 = _S35 + _S76 * 32U;
-            float4 _S161 = float4(_S159, _S159, _S159, _S159);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S160 + _S25))), _S161, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S160 + 16U + _S25))), _S161, acc_0[1U]);
+            uint _S154 = _S33 + _S70 * 32U;
+            float4 _S155 = float4(_S153, _S153, _S153, _S153);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S154 + _S23))), _S155, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S154 + 16U + _S23))), _S155, acc_0[1U]);
         }
         uint key_7 = base_0 + 14U + h_0;
-        float _S162 = (simd_shuffle((pj_0), ushort((int(_S82)))));
-        if(key_7 < _S23)
+        float _S156 = (simd_shuffle((pj_0), ushort((int(_S76)))));
+        if(key_7 < _S21)
         {
-            uint _S163 = _S35 + _S82 * 32U;
-            float4 _S164 = float4(_S162, _S162, _S162, _S162);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S163 + _S25))), _S164, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S163 + 16U + _S25))), _S164, acc_0[1U]);
+            uint _S157 = _S33 + _S76 * 32U;
+            float4 _S158 = float4(_S156, _S156, _S156, _S156);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S157 + _S23))), _S158, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S157 + 16U + _S23))), _S158, acc_0[1U]);
         }
         uint key_8 = base_0 + 16U + h_0;
-        float _S165 = (simd_shuffle((pj_0), ushort((int(_S88)))));
-        if(key_8 < _S23)
+        float _S159 = (simd_shuffle((pj_0), ushort((int(_S82)))));
+        if(key_8 < _S21)
         {
-            uint _S166 = _S35 + _S88 * 32U;
-            float4 _S167 = float4(_S165, _S165, _S165, _S165);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S166 + _S25))), _S167, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S166 + 16U + _S25))), _S167, acc_0[1U]);
+            uint _S160 = _S33 + _S82 * 32U;
+            float4 _S161 = float4(_S159, _S159, _S159, _S159);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S160 + _S23))), _S161, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S160 + 16U + _S23))), _S161, acc_0[1U]);
         }
         uint key_9 = base_0 + 18U + h_0;
-        float _S168 = (simd_shuffle((pj_0), ushort((int(_S94)))));
-        if(key_9 < _S23)
+        float _S162 = (simd_shuffle((pj_0), ushort((int(_S88)))));
+        if(key_9 < _S21)
         {
-            uint _S169 = _S35 + _S94 * 32U;
-            float4 _S170 = float4(_S168, _S168, _S168, _S168);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S169 + _S25))), _S170, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S169 + 16U + _S25))), _S170, acc_0[1U]);
+            uint _S163 = _S33 + _S88 * 32U;
+            float4 _S164 = float4(_S162, _S162, _S162, _S162);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S163 + _S23))), _S164, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S163 + 16U + _S23))), _S164, acc_0[1U]);
         }
         uint key_10 = base_0 + 20U + h_0;
-        float _S171 = (simd_shuffle((pj_0), ushort((int(_S100)))));
-        if(key_10 < _S23)
+        float _S165 = (simd_shuffle((pj_0), ushort((int(_S94)))));
+        if(key_10 < _S21)
         {
-            uint _S172 = _S35 + _S100 * 32U;
-            float4 _S173 = float4(_S171, _S171, _S171, _S171);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S172 + _S25))), _S173, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S172 + 16U + _S25))), _S173, acc_0[1U]);
+            uint _S166 = _S33 + _S94 * 32U;
+            float4 _S167 = float4(_S165, _S165, _S165, _S165);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S166 + _S23))), _S167, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S166 + 16U + _S23))), _S167, acc_0[1U]);
         }
         uint key_11 = base_0 + 22U + h_0;
-        float _S174 = (simd_shuffle((pj_0), ushort((int(_S106)))));
-        if(key_11 < _S23)
+        float _S168 = (simd_shuffle((pj_0), ushort((int(_S100)))));
+        if(key_11 < _S21)
         {
-            uint _S175 = _S35 + _S106 * 32U;
-            float4 _S176 = float4(_S174, _S174, _S174, _S174);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S175 + _S25))), _S176, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S175 + 16U + _S25))), _S176, acc_0[1U]);
+            uint _S169 = _S33 + _S100 * 32U;
+            float4 _S170 = float4(_S168, _S168, _S168, _S168);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S169 + _S23))), _S170, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S169 + 16U + _S23))), _S170, acc_0[1U]);
         }
         uint key_12 = base_0 + 24U + h_0;
-        float _S177 = (simd_shuffle((pj_0), ushort((int(_S112)))));
-        if(key_12 < _S23)
+        float _S171 = (simd_shuffle((pj_0), ushort((int(_S106)))));
+        if(key_12 < _S21)
         {
-            uint _S178 = _S35 + _S112 * 32U;
-            float4 _S179 = float4(_S177, _S177, _S177, _S177);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S178 + _S25))), _S179, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S178 + 16U + _S25))), _S179, acc_0[1U]);
+            uint _S172 = _S33 + _S106 * 32U;
+            float4 _S173 = float4(_S171, _S171, _S171, _S171);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S172 + _S23))), _S173, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S172 + 16U + _S23))), _S173, acc_0[1U]);
         }
         uint key_13 = base_0 + 26U + h_0;
-        float _S180 = (simd_shuffle((pj_0), ushort((int(_S118)))));
-        if(key_13 < _S23)
+        float _S174 = (simd_shuffle((pj_0), ushort((int(_S112)))));
+        if(key_13 < _S21)
         {
-            uint _S181 = _S35 + _S118 * 32U;
-            float4 _S182 = float4(_S180, _S180, _S180, _S180);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S181 + _S25))), _S182, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S181 + 16U + _S25))), _S182, acc_0[1U]);
+            uint _S175 = _S33 + _S112 * 32U;
+            float4 _S176 = float4(_S174, _S174, _S174, _S174);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S175 + _S23))), _S176, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S175 + 16U + _S23))), _S176, acc_0[1U]);
         }
         uint key_14 = base_0 + 28U + h_0;
-        float _S183 = (simd_shuffle((pj_0), ushort((int(_S124)))));
-        if(key_14 < _S23)
+        float _S177 = (simd_shuffle((pj_0), ushort((int(_S118)))));
+        if(key_14 < _S21)
         {
-            uint _S184 = _S35 + _S124 * 32U;
-            float4 _S185 = float4(_S183, _S183, _S183, _S183);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S184 + _S25))), _S185, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S184 + 16U + _S25))), _S185, acc_0[1U]);
+            uint _S178 = _S33 + _S118 * 32U;
+            float4 _S179 = float4(_S177, _S177, _S177, _S177);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S178 + _S23))), _S179, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S178 + 16U + _S23))), _S179, acc_0[1U]);
         }
         uint key_15 = base_0 + 30U + h_0;
-        float _S186 = (simd_shuffle((pj_0), ushort((int(_S130)))));
-        if(key_15 < _S23)
+        float _S180 = (simd_shuffle((pj_0), ushort((int(_S124)))));
+        if(key_15 < _S21)
         {
-            uint _S187 = _S35 + _S130 * 32U;
-            float4 _S188 = float4(_S186, _S186, _S186, _S186);
-            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S187 + _S25))), _S188, acc_0[0U]);
-            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S187 + 16U + _S25))), _S188, acc_0[1U]);
+            uint _S181 = _S33 + _S124 * 32U;
+            float4 _S182 = float4(_S180, _S180, _S180, _S180);
+            acc_0[0U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S181 + _S23))), _S182, acc_0[0U]);
+            acc_0[1U] = fma(h4_0(*((&kernelContext_0)->v_0+(_S181 + 16U + _S23))), _S182, acc_0[1U]);
         }
-        int _S189 = int((lane_1 + 16U) & 31U);
-        float _S190 = (simd_shuffle((acc_0[0U].x), ushort((_S189))));
-        float _S191 = (simd_shuffle((acc_0[0U].y), ushort((_S189))));
-        float _S192 = (simd_shuffle((acc_0[0U].z), ushort((_S189))));
-        float _S193 = (simd_shuffle((acc_0[0U].w), ushort((_S189))));
-        O_0[0U] = O_0[0U] + (acc_0[0U] + float4(_S190, _S191, _S192, _S193));
-        float _S194 = (simd_shuffle((acc_0[1U].x), ushort((_S189))));
-        float _S195 = (simd_shuffle((acc_0[1U].y), ushort((_S189))));
-        float _S196 = (simd_shuffle((acc_0[1U].z), ushort((_S189))));
-        float _S197 = (simd_shuffle((acc_0[1U].w), ushort((_S189))));
-        O_0[1U] = O_0[1U] + (acc_0[1U] + float4(_S194, _S195, _S196, _S197));
+        float _S183 = (simd_shuffle_down((acc_0[0U].x), ushort((16U))));
+        float _S184 = (simd_shuffle_down((acc_0[0U].y), ushort((16U))));
+        float _S185 = (simd_shuffle_down((acc_0[0U].z), ushort((16U))));
+        float _S186 = (simd_shuffle_down((acc_0[0U].w), ushort((16U))));
+        O_0[0U] = O_0[0U] + (acc_0[0U] + float4(_S183, _S184, _S185, _S186));
+        float _S187 = (simd_shuffle_down((acc_0[1U].x), ushort((16U))));
+        float _S188 = (simd_shuffle_down((acc_0[1U].y), ushort((16U))));
+        float _S189 = (simd_shuffle_down((acc_0[1U].z), ushort((16U))));
+        float _S190 = (simd_shuffle_down((acc_0[1U].w), ushort((16U))));
+        O_0[1U] = O_0[1U] + (acc_0[1U] + float4(_S187, _S188, _S189, _S190));
         M_0 = m1_0;
-        S_0 = _S139;
+        S_0 = _S133;
         c_1 = c_1 + 32U;
     }
-    bool _S198 = lane_1 == 0U;
-    if(_S198)
+    bool _S191 = lane_1 == 0U;
+    if(_S191)
     {
         (*(&kernelContext_0)->sM_0)[sg_0] = M_0;
         (*(&kernelContext_0)->sS_0)[sg_0] = S_0;
     }
     if(h_0 == 0U)
     {
-        uint d_0 = 4U * _S25;
+        uint d_0 = 4U * _S23;
         (*(&kernelContext_0)->sO_0)[sg_0][d_0] = O_0[0U].x;
         (*(&kernelContext_0)->sO_0)[sg_0][d_0 + 1U] = O_0[0U].y;
         (*(&kernelContext_0)->sO_0)[sg_0][d_0 + 2U] = O_0[0U].z;
         (*(&kernelContext_0)->sO_0)[sg_0][d_0 + 3U] = O_0[0U].w;
-        uint d_1 = 4U * (16U + _S25);
+        uint d_1 = 4U * (16U + _S23);
         (*(&kernelContext_0)->sO_0)[sg_0][d_1] = O_0[1U].x;
         (*(&kernelContext_0)->sO_0)[sg_0][d_1 + 1U] = O_0[1U].y;
         (*(&kernelContext_0)->sO_0)[sg_0][d_1 + 2U] = O_0[1U].z;
@@ -1018,12 +1001,12 @@ struct KernelContext_0
     if(sg_0 == 0U)
     {
         uint pi_0 = (row_1 * p_3->heads_0 + head_0) * 32U + iwg_0;
-        uint _S199 = 2U * (&kernelContext_0)->p_2->queries_0 * p_3->heads_0 * 32U;
-        if(_S198)
+        uint _S192 = 2U * (&kernelContext_0)->p_2->queries_0 * p_3->heads_0 * 32U;
+        if(_S191)
         {
-            uint _S200 = 2U * pi_0;
-            *((&kernelContext_0)->partials_0+_S200) = (*(&kernelContext_0)->sM_0)[int(0)];
-            *((&kernelContext_0)->partials_0+(_S200 + 1U)) = (*(&kernelContext_0)->sS_0)[int(0)];
+            uint _S193 = 2U * pi_0;
+            *((&kernelContext_0)->partials_0+_S193) = (*(&kernelContext_0)->sM_0)[int(0)];
+            *((&kernelContext_0)->partials_0+(_S193 + 1U)) = (*(&kernelContext_0)->sS_0)[int(0)];
         }
         uint d_2 = lane_1;
         for(;;)
@@ -1035,7 +1018,7 @@ struct KernelContext_0
             {
                 break;
             }
-            *((&kernelContext_0)->partials_0+(_S199 + pi_0 * 128U + d_2)) = (*(&kernelContext_0)->sO_0)[int(0)][d_2];
+            *((&kernelContext_0)->partials_0+(_S192 + pi_0 * 128U + d_2)) = (*(&kernelContext_0)->sO_0)[int(0)][d_2];
             d_2 = d_2 + 32U;
         }
     }

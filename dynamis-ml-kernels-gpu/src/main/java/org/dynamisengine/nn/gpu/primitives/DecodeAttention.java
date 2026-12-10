@@ -83,6 +83,7 @@ public final class DecodeAttention implements AutoCloseable {
         var caps = device.capabilities();
         this.simdFits = caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32
                 && caps.shaderFeatures().containsAll(Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC))
+                && caps.dataTypes().contains(GpuCapabilities.FP16)
                 && caps.maxGroupThreads() >= 288 && caps.maxGroupSize().x() >= 288;
     }
 
@@ -146,7 +147,7 @@ public final class DecodeAttention implements AutoCloseable {
     private GpuComputePipeline stream(int d, int nsg) {
         String name = "attn_decode3_" + d + "_" + nsg;
         return pipelines.computeIfAbsent(name, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
-                Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
+                Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
                 Map.of("REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
     }
 

@@ -47,3 +47,22 @@ float decode2Tree32(float lane[32])
 // i = (row * heads + head) * partStride + partition and total = queries * heads * partStride
 uint decode2Partial(Decode2Params p, uint row, uint head, uint part) { return (row * p.heads + head) * p.partStride + part; }
 uint decode2AccBase(Decode2Params p) { return 2u * p.queries * p.heads * p.partStride; }
+
+// Fixed-pattern subgroup exchanges: Metal's simd_shuffle_xor / simd_shuffle_down (no index arithmetic), else the
+// equivalent WaveReadLaneAt. Only lanes whose source exists are used.
+float shuffleXor(float x, uint m)
+{
+    __target_switch
+    {
+    case metal: __intrinsic_asm "simd_shuffle_xor($0, ushort($1))";
+    default: return WaveReadLaneAt(x, WaveGetLaneIndex() ^ m);
+    }
+}
+float shuffleDown(float x, uint d)
+{
+    __target_switch
+    {
+    case metal: __intrinsic_asm "simd_shuffle_down($0, ushort($1))";
+    default: return WaveReadLaneAt(x, (WaveGetLaneIndex() + d) & 31u);
+    }
+}

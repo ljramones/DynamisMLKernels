@@ -124,15 +124,15 @@ float decodeExp_0(float x_2)
 
 float bfly32_0(float x_3, uint lane_0)
 {
-    float _S7 = (simd_shuffle((x_3), ushort((int(lane_0 ^ 16U)))));
+    float _S7 = (simd_shuffle_xor((x_3), ushort((16U))));
     float _S8 = x_3 + _S7;
-    float _S9 = (simd_shuffle((_S8), ushort((int(lane_0 ^ 8U)))));
+    float _S9 = (simd_shuffle_xor((_S8), ushort((8U))));
     float _S10 = _S8 + _S9;
-    float _S11 = (simd_shuffle((_S10), ushort((int(lane_0 ^ 4U)))));
+    float _S11 = (simd_shuffle_xor((_S10), ushort((4U))));
     float _S12 = _S10 + _S11;
-    float _S13 = (simd_shuffle((_S12), ushort((int(lane_0 ^ 2U)))));
+    float _S13 = (simd_shuffle_xor((_S12), ushort((2U))));
     float _S14 = _S12 + _S13;
-    float _S15 = (simd_shuffle((_S14), ushort((int(lane_0 ^ 1U)))));
+    float _S15 = (simd_shuffle_xor((_S14), ushort((1U))));
     return _S14 + _S15;
 }
 

@@ -14,11 +14,11 @@ groupshared float result[DMAX];
 float decodeExp(float x) { return x < -70.0f ? 0.0f : attentionExp(x); }
 float bfly32(float x, uint lane)
 {
-    x = x + WaveReadLaneAt(x, lane ^ 16u);
-    x = x + WaveReadLaneAt(x, lane ^ 8u);
-    x = x + WaveReadLaneAt(x, lane ^ 4u);
-    x = x + WaveReadLaneAt(x, lane ^ 2u);
-    x = x + WaveReadLaneAt(x, lane ^ 1u);
+    x = x + shuffleXor(x, 16u);
+    x = x + shuffleXor(x, 8u);
+    x = x + shuffleXor(x, 4u);
+    x = x + shuffleXor(x, 2u);
+    x = x + shuffleXor(x, 1u);
     return x;
 }
 

@@ -12,9 +12,9 @@
 // (64, 128 or 256), NSG (1, 2 or 4) and ENTRY. Needs 32-wide subgroups.
 #include "attn_decode2_common.slang"
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<uint2> q;         // [heads][queries][headDim] FP16, 4 per word pair
-[[vk::binding(1, 0)]] RWStructuredBuffer<uint2> k;         // paged pools, 4 halves per uint2
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint2> v;
+[[vk::binding(0, 0)]] RWStructuredBuffer<half4> q;         // [heads][queries][headDim] FP16
+[[vk::binding(1, 0)]] RWStructuredBuffer<half4> k;         // paged pools
+[[vk::binding(2, 0)]] RWStructuredBuffer<half4> v;
 [[vk::binding(3, 0)]] RWStructuredBuffer<float> partials;  // per (row, head, workgroup): M, S, then O
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> table;
 [[vk::push_constant]] ConstantBuffer<Decode2Params> p;
@@ -26,16 +26,16 @@ static const uint BPL = D4 / 16;                // blocks per lane
 groupshared float sM[NSG], sS[NSG];
 groupshared float sO[NSG][DMAX];
 
-float4 h4(uint2 w) { return float4(attnLo(w.x), attnHi(w.x), attnLo(w.y), attnHi(w.y)); }
+float4 h4(half4 w) { return float4(w); }
 uint row4(uint kvHead, uint key) { return ((table[key / p.pageSize] * p.kvHeads + kvHead) * p.pageSize + key % p.pageSize) * D4; }
 float decodeExp(float x) { return x < -70.0f ? 0.0f : attentionExp(x); }
 float bfly32(float x, uint lane)
 {
-    x = x + WaveReadLaneAt(x, lane ^ 16u);
-    x = x + WaveReadLaneAt(x, lane ^ 8u);
-    x = x + WaveReadLaneAt(x, lane ^ 4u);
-    x = x + WaveReadLaneAt(x, lane ^ 2u);
-    x = x + WaveReadLaneAt(x, lane ^ 1u);
+    x = x + shuffleXor(x, 16u);
+    x = x + shuffleXor(x, 8u);
+    x = x + shuffleXor(x, 4u);
+    x = x + shuffleXor(x, 2u);
+    x = x + shuffleXor(x, 1u);
     return x;
 }
 
@@ -76,10 +76,10 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
                 float4 kb = h4(k[r4 + i * 16 + x]);
                 a = fma(kb.x, qb[i].x, a); a = fma(kb.y, qb[i].y, a); a = fma(kb.z, qb[i].z, a); a = fma(kb.w, qb[i].w, a);
             }
-            a = a + WaveReadLaneAt(a, (lane + 8u) & 31u);
-            a = a + WaveReadLaneAt(a, (lane + 4u) & 31u);
-            a = a + WaveReadLaneAt(a, (lane + 2u) & 31u);
-            a = a + WaveReadLaneAt(a, (lane + 1u) & 31u);
+            a = a + shuffleDown(a, 8u);
+            a = a + shuffleDown(a, 4u);
+            a = a + shuffleDown(a, 2u);
+            a = a + shuffleDown(a, 1u);
             float even = WaveReadLaneAt(a, 0u), odd = WaveReadLaneAt(a, 16u);   // keys 2 cc and 2 cc + 1
             if (lane == 2 * cc) sj = even;
             if (lane == 2 * cc + 1) sj = odd;
@@ -107,8 +107,7 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         [ForceUnroll]
         for (uint i = 0; i < BPL; i++)
         {
-            float4 other = float4(WaveReadLaneAt(acc[i].x, (lane + 16u) & 31u), WaveReadLaneAt(acc[i].y, (lane + 16u) & 31u),
-                                  WaveReadLaneAt(acc[i].z, (lane + 16u) & 31u), WaveReadLaneAt(acc[i].w, (lane + 16u) & 31u));
+            float4 other = float4(shuffleDown(acc[i].x, 16u), shuffleDown(acc[i].y, 16u), shuffleDown(acc[i].z, 16u), shuffleDown(acc[i].w, 16u));
             O[i] = O[i] + (acc[i] + other);
         }
         M = m1;
