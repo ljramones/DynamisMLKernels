@@ -44,7 +44,7 @@ routing|decode 8x4096x4096x1 B SMALL|gemm.small|dynamisgpu.primitives.gemm_small
 routing|decode 8x4096x4096x1 BT SKINNY|gemm.skinny|dynamisgpu.primitives.gemm_skinny_v|gemm_skinny_v|{}
 routing|pair 8x1024x4096x2 B SMALL|gemm.small|dynamisgpu.primitives.gemm_small|gemm_small|{}
 routing|pair 8x1024x4096x2 BT SKINNY|gemm.skinny|dynamisgpu.primitives.gemm_skinny_v|gemm_skinny_v|{}
-routing|q6k 16x1025x4096 SKINNY|qgemm.skinny|dynamisgpu.primitives.gemm_q_skinny_h|gemm_q_skinny_h|{1=5, 2=256, 3=16}
+routing|q6k 16x1025x4096 SKINNY|qgemm.skinny|dynamisgpu.primitives.gemm_q_skinny_h|gemm_q_skinny_h|{1=5, 2=256, 3=16, 4=32}
 routing|shapes 128x128x128x1 B SMALL|gemm.small|dynamisgpu.primitives.gemm_small|gemm_small|{}
 routing|shapes 128x128x128x1 BT SMALL|gemm.small|dynamisgpu.primitives.gemm_small|gemm_small|{}
 routing|shapes 16x1024x1024x1 B SMALL|gemm.small|dynamisgpu.primitives.gemm_small|gemm_small|{}
