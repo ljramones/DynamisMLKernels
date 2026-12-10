@@ -114,6 +114,12 @@ kernel = edit(kernel, '''  for (int kb = kb_start; kb < kb_lim; kb++) {
       loader_v.src = V + row0 * BV + loader_v.bi * BV + loader_v.bj;
     }
 ''')
+# Threadgroup memory: with Q staged there, D 256 (WN 2, BK 16) exceeds Metal's 32 KB limit (the validation layer reports
+# 58,368 bytes). MLX keeps Q in registers for WN 2 only with BK 32 or FP32; here it always does at WN 2, so only the
+# shared K/V tile stays in threadgroup memory. (D 64 and 128 are WN 1 and unchanged.)
+kernel = edit(kernel, 'constexpr bool q_in_registers = (WN == 2) && (BK == 32 || sizeof(T) == 4);',
+              'constexpr bool q_in_registers = (WN == 2);   // Phase 2a W3: Q in registers whenever WN is 2 (32 KB limit at D 256)')
+
 # D5 amended: the precise hardware exp2 in default-mode prefill, never fast::exp2.
 n = kernel.count('fast::exp2(')
 assert n >= 2, n
@@ -151,6 +157,7 @@ notice = '''// C2.5 default-mode prefill attention (Phase 2a W3): MLX's steel at
 // - Paging: K and V are the layer's pools [pages][kvHeads][pageSize][D]; each key block finds its page through the
 //   sequence's page table (one lookup per block).
 // - D5 amended (Larry, 2026-12-10): the precise exp2 (metal::precise::exp2) in place of fast::exp2.
+// - Q is held in registers whenever WN is 2 (head dimension 256), keeping threadgroup memory under 32 KB.
 // Compiled by DynamisGPU at run time with safe math, precise functions and fp contraction off.
 //
 // Conformance (C2.5 default): same-device repeatability, row invariance and the same-chunking contract (C2.6) bit for
