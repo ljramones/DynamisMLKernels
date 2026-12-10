@@ -118,7 +118,10 @@ abstract class DecodeAttentionConformance {
             }
     }
 
-    @Test void equalsTheTwin() {
+    /** In both kernel mappings the device has. */
+    @Test void equalsTheTwin() { forEachMapping(this::equalsTheTwinInMapping); }
+
+    private void equalsTheTwinInMapping() {
         var r = new SplittableRandom(2401);
         int[][] shapes = {{8, 2, 64}, {8, 2, 128}, {8, 2, 256}, {4, 4, 128}, {16, 2, 128}};   // heads, kvHeads, headDim
         for (int[] s : shapes) {
@@ -137,7 +140,10 @@ abstract class DecodeAttentionConformance {
         }
     }
 
-    @Test void rowsAreIndependentOfThePass() {
+    /** In both kernel mappings the device has. */
+    @Test void rowsAreIndependentOfThePass() { forEachMapping(this::rowsAreIndependentOfThePassInMapping); }
+
+    private void rowsAreIndependentOfThePassInMapping() {
         var r = new SplittableRandom(2402);
         for (boolean softwareExp : new boolean[] {true, false}) {
             for (int keys : new int[] {1040, 4111}) {
@@ -154,7 +160,10 @@ abstract class DecodeAttentionConformance {
     }
 
     /** Rows n = 16,383 .. 16,398: the first row has S = 512, the rest S = 1024; each equals the twin and its solo run. */
-    @Test void passStraddlingARangeBoundary() {
+    /** In both kernel mappings the device has. */
+    @Test void passStraddlingARangeBoundary() { forEachMapping(this::passStraddlingARangeBoundaryInMapping); }
+
+    private void passStraddlingARangeBoundaryInMapping() {
         var r = new SplittableRandom(2403);
         int keys = 16398;
         try (var f = fill(2, 128, keys, r.split())) {
@@ -166,6 +175,19 @@ abstract class DecodeAttentionConformance {
                 for (int row = 0; row < 16; row++)
                     for (int i = 0; i < 128; i++)
                         assertEquals(alone[h][row][i], pass[h][row][i], "straddle head " + h + " row " + row + " dim " + i);
+        }
+    }
+
+    /** Runs body with the portable kernel, then (where it runs) the SIMD-group kernel: the same order, the same bits. */
+    void forEachMapping(Runnable body) {
+        boolean saved = DecodeAttention.forcePortable;
+        try {
+            DecodeAttention.forcePortable = true;
+            body.run();
+            DecodeAttention.forcePortable = false;
+            body.run();
+        } finally {
+            DecodeAttention.forcePortable = saved;
         }
     }
 

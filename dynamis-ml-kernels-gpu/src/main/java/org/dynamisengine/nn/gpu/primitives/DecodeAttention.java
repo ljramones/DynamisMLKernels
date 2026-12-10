@@ -58,17 +58,32 @@ public final class DecodeAttention implements AutoCloseable {
     /** No plan has more partitions. */
     public static final int MAX_PARTITIONS = 128;
 
-    /** Query vectors a kernel group holds (rows times query heads per KV head). */
+    /** Query vectors a group of the portable kernel holds (rows times query heads per KV head). */
     static final int VMAX = 16;
+    /** Query vectors a group of the SIMD-group kernel holds: 16 rows of 4 query heads. */
+    static final int SIMD_VMAX = 64;
+    /**
+     * Test knob: the portable kernel everywhere. The SIMD-group kernel (32-wide subgroups with shuffle and arithmetic;
+     * head dimension 64 or 128) computes the same order, so the same bits.
+     */
+    static volatile boolean forcePortable = Boolean.getBoolean("dynamismlkernels.attention.portable");
     private static final List<Access> ATTEND = List.of(Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ);
     private static final List<Access> MERGE = List.of(Access.READ, Access.WRITE);
 
     private final GpuDevice device;
     private final boolean softwareExp;
+    private final boolean simdFits;
     private final Map<String, GpuComputePipeline> pipelines = new HashMap<>();
     private boolean closed;
 
-    private DecodeAttention(GpuDevice device, boolean softwareExp) { this.device = device; this.softwareExp = softwareExp; }
+    private DecodeAttention(GpuDevice device, boolean softwareExp) {
+        this.device = device;
+        this.softwareExp = softwareExp;
+        var caps = device.capabilities();
+        this.simdFits = caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32
+                && caps.shaderFeatures().containsAll(Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC))
+                && caps.maxGroupThreads() >= 512 && caps.maxGroupSize().x() >= 512;
+    }
 
     /**
      * Decode attention on {@code device}, FP16 output. {@code softwareExp}: the kit's software exp (the FIXED build and
@@ -93,7 +108,9 @@ public final class DecodeAttention implements AutoCloseable {
         if (heads % kvHeads != 0 || heads / kvHeads > VMAX) throw new IllegalArgumentException("heads " + heads + " for " + kvHeads + " KV heads");
         if (queries < 1 || queries > 16 || keys < queries) throw new IllegalArgumentException(queries + " rows over " + keys + " keys");
         if (window < 0) throw new IllegalArgumentException("window " + window);
-        int hpk = heads / kvHeads, rowsPerGroup = VMAX / hpk;
+        int hpk = heads / kvHeads;
+        boolean simd = simdFits && !forcePortable && (d == 64 || d == 128) && hpk <= SIMD_VMAX;
+        int rowsPerGroup = (simd ? SIMD_VMAX : VMAX) / hpk;
         int[] n = new int[queries];
         int stride = 0;
         for (int r = 0; r < queries; r++) { n[r] = keys - queries + 1 + r; stride = Math.max(stride, partitions(n[r])); }
@@ -108,7 +125,9 @@ public final class DecodeAttention implements AutoCloseable {
                 while (last + 1 < queries && last + 1 - first < rowsPerGroup && partitionSize(n[last + 1]) == size) last++;
                 int count = last - first + 1;
                 byte[] params = params(block, heads, kvHeads, queries, keys, d, scale, c.pageSize(), window, first, count, size, stride);
-                encoder.dispatch(attend(d, count * hpk <= 4 ? 4 : VMAX), Map.of(0, q, 1, cache.keys(layer), 2, cache.values(layer), 3, partials, 4, table),
+                int vectors = count * hpk;
+                var pipeline = simd ? simdAttend(d, vectors <= 4 ? 128 : 512, vectors <= 16 ? 1 : 4) : attend(d, vectors <= 4 ? 4 : VMAX);
+                encoder.dispatch(pipeline, Map.of(0, q, 1, cache.keys(layer), 2, cache.values(layer), 3, partials, 4, table),
                         params, new Dimensions(partitions(n[last]), kvHeads, 1), "attention.decode.v2");
                 first = last + 1;
             }
@@ -123,12 +142,19 @@ public final class DecodeAttention implements AutoCloseable {
             int window, int rowFirst, int rowCount, int partSize, int partStride) {
         return layout.block().u32("heads", heads).u32("kvHeads", kvHeads).u32("queries", queries).u32("keys", keys).u32("headDim", d)
                 .f32("scale", scale).u32("pageSize", pageSize).u32("window", window).u32("rowFirst", rowFirst).u32("rowCount", rowCount)
-                .u32("partSize", partSize).u32("partStride", partStride).bytes();
+                .u32("partSize", partSize).u32("partStride", partStride).u32("partShift", partitionShift).bytes();
     }
 
     private GpuComputePipeline attend(int d, int tier) {
         return pipelines.computeIfAbsent("attend/" + d + "/" + tier, key -> device.pipeline(GemmF16.KERNELS.pipeline("attn_decode2_" + d,
                 ATTEND, Set.of(GpuCapabilities.FP32), Set.of(), Map.of("VTIER", tier, "REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
+    }
+
+    private GpuComputePipeline simdAttend(int d, int threads, int perSimd) {
+        String name = "attn_decode2s_" + d + "_" + threads;
+        return pipelines.computeIfAbsent(name + "/" + perSimd, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ATTEND,
+                Set.of(GpuCapabilities.FP32), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE, GpuCapabilities.SUBGROUP_ARITHMETIC),
+                Map.of("VPS", perSimd, "REPRODUCIBLE_MATH", softwareExp ? 1 : 0))));
     }
 
     private GpuComputePipeline merge(int d) {
@@ -145,9 +171,12 @@ public final class DecodeAttention implements AutoCloseable {
     /** The partition size for a row with {@code keys} keys: {@code max(32, 2^(k-4))} for keys in [2^k, 2^(k+1)). */
     public static int partitionSize(int keys) {
         if (keys < 1) throw new IllegalArgumentException("a row attends at least one key: " + keys);
-        int k = 31 - Integer.numberOfLeadingZeros(keys);
-        return Math.max(BATCH, k >= 4 ? 1 << (k - 4) : 1);
+        int k = 31 - Integer.numberOfLeadingZeros(keys), shift = partitionShift;
+        return Math.max(BATCH, k >= shift ? 1 << (k - shift) : 1);
     }
+
+    /** Measurement knob for decision W2-D3 only: the size table's shift (C2.4: 4, so 16 to 32 partitions). */
+    static volatile int partitionShift = 4;
 
     /** The partition count for a row with {@code keys} keys: ⌈keys / partitionSize(keys)⌉. */
     public static int partitions(int keys) {
