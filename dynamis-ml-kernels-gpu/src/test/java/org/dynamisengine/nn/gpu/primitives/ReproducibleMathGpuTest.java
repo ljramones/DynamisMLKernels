@@ -68,11 +68,13 @@ class ReproducibleMathGpuTest {
         /** The GPU's own sqrt against Java's correctly rounded one. */
         SQRT(x -> (float) Math.sqrt(x)), ABS(Math::abs),
         /** fma(x, x, -x·x): the rounding error of x·x when fma is fused (math_probe case 8). */
-        FMA_RESIDUAL(x -> Math.fma(x, x, -(x * x)));
+        FMA_RESIDUAL(x -> Math.fma(x, x, -(x * x))),
+        /** The GPU's own 1/x against Java's correctly rounded one (math_probe case 9; C2.4's normalization). */
+        RECIPROCAL(x -> 1f / x);
 
         /** Whether the Slang port uses fma, so only a fused fma can match Java. */
         boolean needsFusedFma() {
-            return this != SQRT && this != ABS;
+            return this != SQRT && this != ABS && this != RECIPROCAL;
         }
 
         final FloatOp op;
@@ -133,6 +135,52 @@ class ReproducibleMathGpuTest {
         }
         // an intermediate below 2^-126 flushed to zero (log1p's s = f/(2 + f) for |f| near 2^-126)
         return Float.intBitsToFloat(actual) == 0 && Math.abs(expected) < 0x1p-124f;
+    }
+
+    static Stream<String> backends() { return Devices.names().stream(); }
+
+    /**
+     * C2.4's normalization takes 1/S with S in [1, n] (S >= 1: the top key's weight is 1). Every FP32 value in
+     * [1, 131072] (about 1.4e8) must give the correctly rounded reciprocal bit for bit on every backend; otherwise
+     * C2.4 needs a software reciprocal, as with exp.
+     */
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("backends")
+    void reciprocalIsCorrectlyRoundedOnTheAttentionRange(String backend) {
+        int first = Float.floatToRawIntBits(1f), last = Float.floatToRawIntBits(131072f);
+        long total = (long) last - first + 1;
+        AtomicLong bad = new AtomicLong();
+        StringBuilder examples = new StringBuilder();
+        try (GpuDevice device = Devices.open(backend)) {
+            BindingLayout layout = new BindingLayout(List.of(new BindingLayout.BufferBinding(0, Access.WRITE, 4)), 20);
+            try (var pipeline = device.pipeline(new PipelineDescriptor(probeKernel(), "probe", layout,
+                    new Dimensions(64, 1, 1), Map.of(), Set.of("FP32", "INT32"), Set.of()));
+                    var out = Devices.buffer(device, CHUNK)) {
+                for (long done = 0; done < total; done += CHUNK) {
+                    int count = (int) Math.min(CHUNK, total - done);
+                    long base = first + done;
+                    var grid = KernelDispatch.grid(device.capabilities(), (count + 63) / 64);
+                    byte[] params = new KernelDispatch.Params(5).u32(Fn.RECIPROCAL.ordinal()).u32(base).u32(1).u32(count)
+                            .u32(grid.x()).bytes();
+                    try (var enc = device.encoder()) {
+                        enc.dispatch(pipeline, Map.of(0, out), params, grid);
+                        var read = enc.download(out);
+                        Devices.run(device, enc);
+                        int[] got = Devices.ints(read, count);
+                        IntStream.range(0, count).parallel().forEach(i -> {
+                            float x = Float.intBitsToFloat((int) (base + i));
+                            if (Float.floatToRawIntBits(1f / x) != got[i] && bad.getAndIncrement() < 5) {
+                                synchronized (examples) {
+                                    examples.append(String.format("%n  1/%s: expected %s, got %s", x, 1f / x, Float.intBitsToFloat(got[i])));
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        System.out.println(backend + " reciprocal on [1, 131072]: " + bad.get() + " of " + total + " differ" + examples);
+        if (bad.get() > 0) fail(backend + ": " + bad.get() + " of " + total + " reciprocals differ" + examples);
     }
 
     @ParameterizedTest(name = "{0} {1}")
