@@ -151,8 +151,9 @@ class SkinnyMmaProbe {
         }
     }
 
+    /** The rows {@code which} of x, then zero rows up to 16: an upload must fill the 16-row activation buffer. */
     static byte[] rows(short[][] x, int... which) {
-        var b = ByteBuffer.allocate(2 * x[0].length * Math.max(1, which.length)).order(ByteOrder.LITTLE_ENDIAN);
+        var b = ByteBuffer.allocate(2 * x[0].length * 16).order(ByteOrder.LITTLE_ENDIAN);
         for (int r : which) for (short h : x[r]) b.putShort(h);
         return b.array();
     }
