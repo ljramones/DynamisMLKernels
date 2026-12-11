@@ -69,9 +69,6 @@ struct Params {
     uint params;   // byte offset of the block parameters in the weights buffer (QuantizedMatrix.parameterOffset)
 };
 
-constant constexpr int WK = 4;
-constant constexpr int BN = 16;
-constant constexpr int TN = BN / 8;
 constant constexpr int BK = 128;
 
 typedef vec<float, 2> frag_t;
@@ -85,15 +82,23 @@ static inline void mma(thread frag_t& c, frag_t a, frag_t b) {
     c = reinterpret_cast<thread frag_t&>(cm.thread_elements());
 }
 
-// llama.cpp's get_scale_min_k4: sub-block j's 6-bit scale and min from the 12 packed bytes.
-static inline uint2 scale_min(const device uchar* s, int j) {
-    if (j < 4) return uint2(s[j] & 63, s[j + 4] & 63);
-    return uint2((s[j + 4] & 0xF) | ((s[j - 4] >> 6) << 4), (s[j + 4] >> 4) | ((s[j] >> 6) << 4));
+// Byte i of the 12 packed scale bytes, held in words y, z, w of the super-block's 16-byte parameter load.
+static inline uint scale_byte(uint4 pv, int i) {
+    const uint word = i < 4 ? pv.y : i < 8 ? pv.z : pv.w;
+    return (word >> (8 * (i % 4))) & 0xff;
 }
 
-template <int TM, typename OutT>
+// llama.cpp's get_scale_min_k4: sub-block j's 6-bit scale and min from the 12 packed bytes.
+static inline uint2 scale_min(uint4 pv, int j) {
+    if (j < 4) return uint2(scale_byte(pv, j) & 63, scale_byte(pv, j + 4) & 63);
+    return uint2((scale_byte(pv, j + 4) & 0xF) | ((scale_byte(pv, j - 4) >> 6) << 4),
+                 (scale_byte(pv, j + 4) >> 4) | ((scale_byte(pv, j) >> 6) << 4));
+}
+
+template <int TM, typename OutT, int WK, int BN>
 static inline void gemv(const device half* x, const device uchar* w, device OutT* y, constant Params& p,
         uint tid, uint simd_gid, uint simd_lid, threadgroup float* partials) {
+    constexpr int TN = BN / 8;
     const int K = int(p.k), N = int(p.n), M = int(p.m);
     const short qid = short(simd_lid / 4);
     const short fm = (qid & 4) + short((simd_lid / 2) % 4);
@@ -127,9 +132,10 @@ static inline void gemv(const device half* x, const device uchar* w, device OutT
             const int row = y_col + fm + 8 * t;
             const uint4 v = *(const device uint4*)(w + row * row_bytes + k0 / 2);
             ws[t][0] = v.x; ws[t][1] = v.y; ws[t][2] = v.z; ws[t][3] = v.w;
-            const device uchar* blk = w + p.params + (row * row_blocks + sb) * 16;
-            const float d = float(*(const device half*)blk), dmin = float(*(const device half*)(blk + 2));
-            const uint2 sm = scale_min(blk + 4, sub);
+            const uint4 pv = *(const device uint4*)(w + p.params + (row * row_blocks + sb) * 16);
+            const half2 dd = as_type<half2>(pv.x);
+            const float d = float(dd.x), dmin = float(dd.y);
+            const uint2 sm = scale_min(pv, sub);
             D[t] = d * float(sm.x);
             Mn[t] = dmin * float(sm.y);
         }
@@ -177,31 +183,23 @@ static inline void gemv(const device half* x, const device uchar* w, device OutT
     }
 }
 
-kernel void gemv_q4k_mma_tm1(const device half* x [[buffer(0)]], const device uchar* w [[buffer(1)]],
-        device half* y [[buffer(2)]], constant Params& p [[buffer(3)]], uint tid [[threadgroup_position_in_grid]],
-        uint simd_gid [[simdgroup_index_in_threadgroup]], uint simd_lid [[thread_index_in_simdgroup]]) {
-    threadgroup float partials[(WK - 1) * TN * 1 * 2 * 32];
-    gemv<1, half>(x, w, y, p, tid, simd_gid, simd_lid, partials);
+#define ENTRY(NAME, TM, OUT, WK, BN) \
+kernel void NAME(const device half* x [[buffer(0)]], const device uchar* w [[buffer(1)]], device OUT* y [[buffer(2)]], \
+        constant Params& p [[buffer(3)]], uint tid [[threadgroup_position_in_grid]], \
+        uint simd_gid [[simdgroup_index_in_threadgroup]], uint simd_lid [[thread_index_in_simdgroup]]) { \
+    threadgroup float partials[(WK - 1) * (BN / 8) * TM * 2 * 32]; \
+    gemv<TM, OUT, WK, BN>(x, w, y, p, tid, simd_gid, simd_lid, partials); \
 }
 
-kernel void gemv_q4k_mma_tm2(const device half* x [[buffer(0)]], const device uchar* w [[buffer(1)]],
-        device half* y [[buffer(2)]], constant Params& p [[buffer(3)]], uint tid [[threadgroup_position_in_grid]],
-        uint simd_gid [[simdgroup_index_in_threadgroup]], uint simd_lid [[thread_index_in_simdgroup]]) {
-    threadgroup float partials[(WK - 1) * TN * 2 * 2 * 32];
-    gemv<2, half>(x, w, y, p, tid, simd_gid, simd_lid, partials);
-}
-
-// FP32 output, for the probe's accumulation check only: the same arithmetic, the FP32 sums stored unrounded.
-kernel void gemv_q4k_mma_tm1_f32(const device half* x [[buffer(0)]], const device uchar* w [[buffer(1)]],
-        device float* y [[buffer(2)]], constant Params& p [[buffer(3)]], uint tid [[threadgroup_position_in_grid]],
-        uint simd_gid [[simdgroup_index_in_threadgroup]], uint simd_lid [[thread_index_in_simdgroup]]) {
-    threadgroup float partials[(WK - 1) * TN * 1 * 2 * 32];
-    gemv<1, float>(x, w, y, p, tid, simd_gid, simd_lid, partials);
-}
-
-kernel void gemv_q4k_mma_tm2_f32(const device half* x [[buffer(0)]], const device uchar* w [[buffer(1)]],
-        device float* y [[buffer(2)]], constant Params& p [[buffer(3)]], uint tid [[threadgroup_position_in_grid]],
-        uint simd_gid [[simdgroup_index_in_threadgroup]], uint simd_lid [[thread_index_in_simdgroup]]) {
-    threadgroup float partials[(WK - 1) * TN * 2 * 2 * 32];
-    gemv<2, float>(x, w, y, p, tid, simd_gid, simd_lid, partials);
-}
+// MLX's tuning for this GPU (WK 4, BN 16); the _f32 entries store the FP32 sums unrounded, for the accumulation check.
+ENTRY(gemv_q4k_mma_tm1, 1, half, 4, 16)
+ENTRY(gemv_q4k_mma_tm2, 2, half, 4, 16)
+ENTRY(gemv_q4k_mma_tm1_f32, 1, float, 4, 16)
+ENTRY(gemv_q4k_mma_tm2_f32, 2, float, 4, 16)
+// Sweep variants (thread mapping only; WK changes the split of K across simdgroups, so each has its own bits).
+ENTRY(gemv_q4k_mma_w8b16_tm1, 1, half, 8, 16)
+ENTRY(gemv_q4k_mma_w8b16_tm2, 2, half, 8, 16)
+ENTRY(gemv_q4k_mma_w4b32_tm1, 1, half, 4, 32)
+ENTRY(gemv_q4k_mma_w4b32_tm2, 2, half, 4, 32)
+ENTRY(gemv_q4k_mma_w8b32_tm1, 1, half, 8, 32)
+ENTRY(gemv_q4k_mma_w8b32_tm2, 2, half, 8, 32)

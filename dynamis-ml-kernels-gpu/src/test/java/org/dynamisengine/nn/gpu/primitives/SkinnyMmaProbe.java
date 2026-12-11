@@ -337,6 +337,147 @@ class SkinnyMmaProbe {
         System.out.println(report);
     }
 
+    record Variant(String name, int wk, int bn) {}
+
+    /**
+     * Thread-mapping sweep (2026-12-11, after the 1-row gate missed by 13-27%): WK 4/8 simdgroups splitting K and BN 16/32
+     * columns per threadgroup. Each variant first passes its own row invariance (every row of 1-16-row passes equals the
+     * row alone; one row at each position 0-15) and repeatability, and stays within the FP64 bound at 16 rows; only then
+     * is it timed at m = 1, 8 and 16, interleaved with today's SKINNY, cold, under the stability rule.
+     */
+    @Test void sweep() {
+        var variants = List.of(new Variant("w4b16", 4, 16), new Variant("w8b16", 8, 16), new Variant("w4b32", 4, 32), new Variant("w8b32", 8, 32));
+        var report = new StringBuilder("SKINNY-MMA sweep, cold steady us per call | x today's 1 row | GB/s | repeats\n");
+        byte[] source;
+        try (var in = SkinnyMmaProbe.class.getResourceAsStream(SOURCE)) { source = in.readAllBytes(); }
+        catch (IOException e) { throw new UncheckedIOException(e); }
+        var bundle = new KernelBundle("phase2a.prototype.gemv-q4k-mma", "2",
+                Map.of(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, source)));
+        var layout = new BindingLayout(List.of(new BindingLayout.BufferBinding(0, Access.READ, 4),
+                new BindingLayout.BufferBinding(1, Access.READ, 4), new BindingLayout.BufferBinding(2, Access.READ_WRITE, 4)), 16);
+        var pipes = new java.util.LinkedHashMap<String, GpuComputePipeline[]>();
+        for (var v : variants) {
+            String base = v.name().equals("w4b16") ? "gemv_q4k_mma" : "gemv_q4k_mma_" + v.name();
+            var local = new Dimensions(32 * v.wk(), 1, 1);
+            pipes.put(v.name(), new GpuComputePipeline[] {
+                    device.pipeline(new PipelineDescriptor(bundle, base + "_tm1", layout, local, Map.of(), Set.of("FP32", "FP16"), Set.of())),
+                    device.pipeline(new PipelineDescriptor(bundle, base + "_tm2", layout, local, Map.of(), Set.of("FP32", "FP16"), Set.of()))});
+        }
+        boolean first = true;
+        try (var g = QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, GemmF16.Input.FP16, Precision.FP16)) {
+            for (var c : CASES) {
+                var r = new SplittableRandom(5353 ^ c.n() ^ ((long) c.k() << 20));
+                var w = new QuantizedMatrix(Format.Q4K, 256, c.n(), c.k());
+                float[] values = new float[c.n() * c.k()];
+                for (int i = 0; i < values.length; i++) values[i] = (float) (r.nextGaussian() * 0.02);
+                byte[] packed = w.quantize(values);
+                byte[] up = packed.length % 4 == 0 ? packed : java.util.Arrays.copyOf(packed, (packed.length + 3) & ~3);
+                int copies = (int) Math.max(1, Math.ceilDiv(COLD_BYTES, (long) w.bytes()));
+                short[][] x = new short[32][c.k()];
+                for (short[] xr : x) for (int i = 0; i < xr.length; i++) xr[i] = Float.floatToFloat16((float) r.nextGaussian());
+                var weights = new ArrayList<GpuBuffer>();
+                try (var gx = buffer(2L * 16 * c.k()); var gy = buffer(2L * 16 * c.n())) {
+                    for (int i = 0; i < copies; i++) weights.add(buffer(up.length));
+                    try (var e = device.encoder()) {
+                        for (var wb : weights) e.upload(wb, up);
+                        try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                    }
+                    var gw = weights.get(0);
+                    var timed = new ArrayList<String>();
+                    for (var v : variants) {
+                        var pp = pipes.get(v.name());
+                        java.util.function.BiFunction<byte[], Integer, byte[]> run = (xb, m) -> {
+                            try (var e = device.encoder()) {
+                                e.upload(gx, xb).fill(gy, 0x7e007e00);
+                                byte[] pr = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                                        .putInt(m).putInt(w.rows()).putInt(w.cols()).putInt((int) w.parameterOffset()).array();
+                                e.dispatch(m <= 8 ? pp[0] : pp[1], Map.of(0, gx, 1, gw, 2, gy), pr, new Dimensions(w.rows() / v.bn(), 1, 1));
+                                var read = e.download(gy);
+                                try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                                return java.util.Arrays.copyOf(read.bytes(), 2 * m * w.rows());
+                            }
+                        };
+                        try {
+                            byte[][] solo = new byte[32][];
+                            for (int i = 0; i < 32; i++) solo[i] = run.apply(rows(x, i), 1);
+                            for (int m = 1; m <= 16; m++) {
+                                byte[] out = run.apply(rows(x, IntStream.range(0, m).toArray()), m);
+                                for (int i = 0; i < m; i++) assertArrayEquals(solo[i], row(out, c.n(), i), v + " row " + i + " of " + m);
+                            }
+                            for (int p = 0; p < 16; p++) {
+                                int[] order = new int[16];
+                                for (int i = 0, f = 16; i < 16; i++) order[i] = i == p ? 0 : f++;
+                                assertArrayEquals(solo[0], row(run.apply(rows(x, order), 16), c.n(), p), v + " position " + p);
+                            }
+                            int[] all = IntStream.range(0, 16).toArray();
+                            byte[] sixteen = run.apply(rows(x, all), 16);
+                            assertArrayEquals(sixteen, run.apply(rows(x, all), 16), v + " repeat");
+                            var hv = ByteBuffer.wrap(sixteen).order(ByteOrder.LITTLE_ENDIAN);
+                            double worst = IntStream.range(0, 16 * c.n()).parallel().mapToDouble(idx -> {
+                                int row = idx / c.n(), n = idx % c.n();
+                                double sum = 0, mag = 0;
+                                for (int k = 0; k < c.k(); k++) {
+                                    double t = (double) Float.float16ToFloat(x[row][k]) * w.value(packed, n, k);
+                                    sum += t; mag += Math.abs(t);
+                                }
+                                return Math.abs(Float.float16ToFloat(hv.getShort(2 * idx)) - sum) / (Math.abs(sum) * 0x1p-10 + 1e-5 * mag + 0x1p-24);
+                            }).max().orElse(0);
+                            assertTrue(worst <= 1, v + " FP64 bound " + worst);
+                            timed.add(v.name());
+                            report.append(String.format(Locale.ROOT, "%-8s %s: row invariance and repeatability bit-exact, FP64 bound use %.3f%n", c.name(), v.name(), worst));
+                        } catch (AssertionError | RuntimeException ex) {
+                            report.append(String.format(Locale.ROOT, "%-8s %s FAILED its checks (%s): not timed%n", c.name(), v.name(), ex.getMessage()));
+                        }
+                    }
+                    byte[] ab = rows(x, IntStream.range(0, 16).toArray());
+                    try (var e = device.encoder()) { e.upload(gx, ab); try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); } }
+                    double one = 0;
+                    for (int m : new int[] {1, 8, 16}) {
+                        for (int pass = 0; pass < (first ? 2 : 1); pass++) {
+                            var arms = new ArrayList<String>(List.of("today"));
+                            arms.addAll(timed);
+                            for (String arm : arms) {
+                                int[] next = {0};
+                                Consumer<GpuCommandEncoder> call;
+                                if (arm.equals("today")) {
+                                    QuantizedGemm.skinnyVariant = "";
+                                    QuantizedGemm.rowsPerLoad = 0;
+                                    call = e -> { g.encode(e, gx, w, weights.get(next[0]), gy, GemmF16.Shape.ofTransposedB(m, c.n(), c.k(), 1, 0));
+                                        next[0] = (next[0] + 1) % weights.size(); };
+                                } else {
+                                    var v = variants.stream().filter(q -> q.name().equals(arm)).findFirst().orElseThrow();
+                                    var pp = pipes.get(arm);
+                                    byte[] pr = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+                                            .putInt(m).putInt(w.rows()).putInt(w.cols()).putInt((int) w.parameterOffset()).array();
+                                    call = e -> { e.dispatch(m <= 8 ? pp[0] : pp[1], Map.of(0, gx, 1, weights.get(next[0]), 2, gy), pr,
+                                            new Dimensions(w.rows() / v.bn(), 1, 1)); next[0] = (next[0] + 1) % weights.size(); };
+                                }
+                                double est = probe(call);
+                                List<Double> runs = new ArrayList<>();
+                                do { runs.add(steady(call, est, weights.size())); }
+                                while (runs.size() < 8 && (runs.size() < 2 || Math.abs(runs.get(runs.size() - 1) / runs.get(runs.size() - 2) - 1) > 0.01));
+                                double us = runs.get(runs.size() - 1);
+                                boolean discarded = first && pass == 0;
+                                if (!discarded && m == 1 && arm.equals("today")) one = us;
+                                report.append(String.format(Locale.ROOT, "%s%-8s %5d x %5d | m %2d | %-6s | %8.1f | %5.2f | %6.1f | %d%s%n",
+                                        discarded ? "(discarded) " : "", c.name(), c.n(), c.k(), m, arm, us, one > 0 ? us / one : 0,
+                                        w.bytes() / us / 1e3, runs.size(), runs.size() == 8 ? " (unstable)" : ""));
+                            }
+                        }
+                        first = false;
+                    }
+                } finally {
+                    weights.forEach(GpuBuffer::close);
+                }
+            }
+        } finally {
+            QuantizedGemm.skinnyVariant = "";
+            QuantizedGemm.rowsPerLoad = 0;
+            pipes.values().forEach(a -> { a[0].close(); a[1].close(); });
+        }
+        System.out.println(report);
+    }
+
     /** One submission of 4 calls: microseconds per call, to size a measurement. */
     double probe(Consumer<GpuCommandEncoder> call) {
         try (var e = device.encoder()) {
