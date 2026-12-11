@@ -488,6 +488,9 @@ class SkinnyMmaProbe {
      * <ul>
      *   <li>mlx-fast: MLX's single-row kernel (qmv_fast; m rows read the weights m times, as MLX runs them on that path);
      *   <li>mlx-mma: MLX's matrix-unit kernel (affine_qmv_mma, WK 4, BN 16, TM 1 or 2), at every m;
+     *   <li>each MLX kernel at three compile settings (Larry's addition, 2026-12-11): ours (safe math, contraction off),
+     *       /own (contraction allowed: how MLX ships them, prebuilt with -fno-fast-math) and /fastmath (fast math and
+     *       contraction: MLX's JIT option), so the cost of our settings is reported apart from the port gap;
      *   <li>w4b16 and w8b16: the prototype in MLX's mapping and in its best mapping from the sweep;
      *   <li>today: SKINNY (C2.1, default mapping).
      * </ul>
@@ -500,13 +503,26 @@ class SkinnyMmaProbe {
             mlxSource = a.readAllBytes();
             protoSource = b.readAllBytes();
         } catch (IOException e) { throw new UncheckedIOException(e); }
-        var mlxBundle = new KernelBundle("phase2a.reference.mlx-qmv", "1", Map.of(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, mlxSource)));
+        // Compile settings (Larry's addition, 2026-12-11): "ours" is DynamisGPU's prelude (safe math, contraction off);
+        // "own" re-enables contraction after it, which is how MLX ships these kernels (prebuilt with -fno-fast-math,
+        // Metal's default contraction); "fastmath" also switches to fast math, MLX's JIT option.
+        var settings = new java.util.LinkedHashMap<String, String>();
+        settings.put("", "");
+        settings.put("/own", "#pragma METAL fp contract(fast)\n");
+        settings.put("/fastmath", "#pragma METAL fp math_mode(fast)\n#pragma METAL fp contract(fast)\n");
+        var mlxPipes = new java.util.LinkedHashMap<String, GpuComputePipeline[]>();   // suffix -> {fast, mma1, mma2}
         var slots = new ArrayList<BindingLayout.BufferBinding>();
         for (int i = 0; i < 8; i++) slots.add(new BindingLayout.BufferBinding(i, i == 4 ? Access.READ_WRITE : Access.READ, 4));
         var mlxLayout = new BindingLayout(slots, 0);
-        var fast = device.pipeline(new PipelineDescriptor(mlxBundle, "mlx_qmv_fast", mlxLayout, new Dimensions(64, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of()));
-        var mma1 = device.pipeline(new PipelineDescriptor(mlxBundle, "mlx_qmv_mma_tm1", mlxLayout, new Dimensions(128, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of()));
-        var mma2 = device.pipeline(new PipelineDescriptor(mlxBundle, "mlx_qmv_mma_tm2", mlxLayout, new Dimensions(128, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of()));
+        for (var setting : settings.entrySet()) {
+            byte[] src = (setting.getValue() + new String(mlxSource, java.nio.charset.StandardCharsets.UTF_8)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var bundle = new KernelBundle("phase2a.reference.mlx-qmv" + setting.getKey().replace('/', '.'), "1",
+                    Map.of(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, src)));
+            mlxPipes.put(setting.getKey(), new GpuComputePipeline[] {
+                    device.pipeline(new PipelineDescriptor(bundle, "mlx_qmv_fast", mlxLayout, new Dimensions(64, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of())),
+                    device.pipeline(new PipelineDescriptor(bundle, "mlx_qmv_mma_tm1", mlxLayout, new Dimensions(128, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of())),
+                    device.pipeline(new PipelineDescriptor(bundle, "mlx_qmv_mma_tm2", mlxLayout, new Dimensions(128, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of()))});
+        }
         var protoBundle = new KernelBundle("phase2a.prototype.gemv-q4k-mma", "2", Map.of(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, protoSource)));
         var protoLayout = new BindingLayout(List.of(new BindingLayout.BufferBinding(0, Access.READ, 4),
                 new BindingLayout.BufferBinding(1, Access.READ, 4), new BindingLayout.BufferBinding(2, Access.READ_WRITE, 4)), 16);
@@ -570,9 +586,10 @@ class SkinnyMmaProbe {
                     java.util.function.BiFunction<String, Integer, Consumer<GpuCommandEncoder>> arm = (name, m) -> {
                         int[] next = {0};
                         switch (name) {
-                            case "mlx-fast", "mlx-mma" -> {
-                                boolean isFast = name.equals("mlx-fast");
-                                var pipe = isFast ? fast : (m <= 8 ? mma1 : mma2);
+                            case "mlx-fast", "mlx-mma", "mlx-fast/own", "mlx-mma/own", "mlx-fast/fastmath", "mlx-mma/fastmath" -> {
+                                boolean isFast = name.startsWith("mlx-fast");
+                                var mp = mlxPipes.get(name.contains("/") ? name.substring(name.indexOf('/')) : "");
+                                var pipe = isFast ? mp[0] : (m <= 8 ? mp[1] : mp[2]);
                                 var grid = isFast ? new Dimensions(m, n / 8, 1) : new Dimensions(n / 16, 1, 1);
                                 return e -> {
                                     var set = mw.get(next[0]);
@@ -600,7 +617,7 @@ class SkinnyMmaProbe {
                         }
                     };
                     // correctness of both MLX kernels at 16 rows against FP64 of MLX's dequantization
-                    for (String name : List.of("mlx-fast", "mlx-mma")) {
+                    for (String name : List.of("mlx-fast", "mlx-mma", "mlx-fast/own", "mlx-mma/own", "mlx-fast/fastmath", "mlx-mma/fastmath")) {
                         byte[] got;
                         try (var e = device.encoder()) {
                             e.fill(gy, 0x7e007e00);
@@ -627,7 +644,7 @@ class SkinnyMmaProbe {
                     }
                     var own = new java.util.HashMap<String, Double>();
                     double today1 = 0;
-                    List<String> arms = List.of("mlx-fast", "mlx-mma", "w4b16", "w8b16", "today");
+                    List<String> arms = List.of("mlx-fast", "mlx-fast/own", "mlx-fast/fastmath", "mlx-mma", "mlx-mma/own", "mlx-mma/fastmath", "w4b16", "w8b16", "today");
                     for (int m : ms) {
                         for (int pass = 0; pass < (first ? 2 : 1); pass++) {
                             for (String name : arms) {
@@ -659,7 +676,7 @@ class SkinnyMmaProbe {
         } finally {
             QuantizedGemm.skinnyVariant = "";
             QuantizedGemm.rowsPerLoad = 0;
-            fast.close(); mma1.close(); mma2.close();
+            mlxPipes.values().forEach(a -> { for (var q : a) q.close(); });
             proto.values().forEach(a -> { a[0].close(); a[1].close(); });
         }
         System.out.println(report);
