@@ -1,7 +1,8 @@
 // The quantized skinny GEMM (1.9.0), the decode step with quantized weights: C = epilogue(alpha A W^T + beta C), A
 // (m x k, m <= 16) FP16 or BF16 activations, W a packed QuantizedMatrix (n x k). Built per input and output type by
 // gemm_q_skinny[_bf16][_h].slang; specialized per format, block size and rows (QROWS: 1, 4 or 16, the most rows of A
-// it computes, so a decode step holds one row of accumulators, not sixteen).
+// a group computes, so a decode step holds one row of accumulators, not sixteen). Row groups (Phase 2a, rows per weight
+// load R): group y takes rows [y * QROWS, y * QROWS + QROWS) of A; each row's sum is unchanged (thread mapping only).
 //
 // The order is fixed (contract v2 C2.1; QuantizedGemm.reference with SKINNY): the units of a row of W (blocks; 32
 // elements of a K format) go to 16 accumulators (unit u to accumulator u % 16); each accumulator takes its units in
@@ -31,7 +32,8 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     uint lid = local.x;
     GemmProblem pr = gemmBatchProblem(group.z);
-    uint m = min(p.m, QROWS), lane = lid % QTPC;
+    uint rowBase = group.y * QROWS;
+    uint m = min(p.m - rowBase, QROWS), lane = lid % QTPC;
     uint col0 = group.x * (THREADS / QTPC * CPT) + lid / QTPC * CPT;
     // Accumulator `lane` (QTPC = 32: thread lane < 16 only)
     float acc[MAXM][CPT];
@@ -73,7 +75,7 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
                 {
                     if (i >= m) break;
                     float av[8];
-                    load8A(pr.baseA + i * p.lda + q0, av);
+                    load8A(pr.baseA + (rowBase + i) * p.lda + q0, av);
                     [ForceUnroll]
                     for (uint t = 0; t < 8; t++)
                     {
@@ -132,7 +134,7 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         {
             [ForceUnroll]
             for (uint cc = 0; cc < CPT; cc++)
-                if (col0 + cc < p.n) gemmStore(pr, i, col0 + cc, red[cc][lid]);
+                if (col0 + cc < p.n) gemmStore(pr, rowBase + i, col0 + cc, red[cc][lid]);
         }
         GroupMemoryBarrierWithGroupSync();
     }

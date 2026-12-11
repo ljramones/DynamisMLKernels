@@ -188,13 +188,17 @@ abstract class QuantizedConformance {
      * re-qualifying the order.
      */
     @Test void skinnyEveryMappingEqualsTheC21Order() {
+        int savedRows = QuantizedGemm.rowsPerLoad;
+        try {
+        for (int rowsPerLoad : new int[] {0, 2, 4, 8}) {   // row groups of R rows per weight load (0: the rows tier)
+        QuantizedGemm.rowsPerLoad = rowsPerLoad;
         forEachMapping(() -> {
             var r = new SplittableRandom(2113);
             for (var format : List.of(Format.Q4K, Format.Q6K)) {
                 for (int k : new int[] {4096, 14336}) {
                     var w = new QuantizedMatrix(format, 256, 40, k);
                     byte[] packed = C21Emulation.weights(w, r);
-                    for (int m : new int[] {1, 4, 16}) {
+                    for (int m : new int[] {1, 4, 7, 16}) {   // 7: a partial last row group
                         short[] a = new short[m * k];
                         for (int i = 0; i < m; i++) System.arraycopy(C21Emulation.activations(k, r), 0, a, i * k, k);
                         var s = GemmF16.Shape.ofTransposedB(m, w.rows(), k, 1, 0);
@@ -214,11 +218,16 @@ abstract class QuantizedConformance {
                         var f = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
                         for (int i = 0; i < expect.length; i++)
                             assertEquals(Float.floatToRawIntBits(expect[i]), Float.floatToRawIntBits(f.get(i)),
-                                    "threads " + QuantizedGemm.threadsOverride + " " + format + " k=" + k + " m=" + m + " element " + i);
+                                    "threads " + QuantizedGemm.threadsOverride + " rows per load " + QuantizedGemm.rowsPerLoad + " " + format
+                                            + " k=" + k + " m=" + m + " element " + i);
                     }
                 }
             }
         });
+        }
+        } finally {
+            QuantizedGemm.rowsPerLoad = savedRows;
+        }
     }
 
     /**
