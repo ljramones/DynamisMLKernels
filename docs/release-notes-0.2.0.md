@@ -21,6 +21,12 @@ A draft, filled in as Phase 2a lands. 0.2.0 implements contract v2, and its GitH
 - **Decode attention bits change (C2.4, W2):** llama.cpp's vec-kernel arithmetic with fixed trees. Non-finite K or V written to the cache is reported (`NONFINITE_KEY` / `NONFINITE_VALUE`).
 - **Prefill attention bits change (C2.5, W3):** MLX's steel attention, with safe math, contraction off and the precise exp2.
 
+- **Fast exact mode's kernels (C2.8, W5), in reproducible mode (`KitOptions`):**
+  - **`QuantizedGemm`:** runs C2.1 SKINNY for every pass of at most 16 rows, and TILED above. Before, reproducible mode pinned TILED at every size.
+  - **The GEMM epilogue's SiLU and GELU:** they use the kit's software sigmoid and tanh (`ReproducibleMath`). The fused Q4_K up/gate kernel, whose SiLU is the device's, reports UNSUPPORTED there.
+  - **`Norms`:** the mean is the sum times the host's fl(1/n), and the reciprocal square root is `Norms.fixedRsqrt` (three Newton steps with fma, within 2 ulp).
+  - **Result:** each is bit for bit with its CPU twin on Metal, MoltenVK and lavapipe. Default mode is unchanged.
+
 ## Verification notes
 
 - **The Metal shader-validation job** runs the compact counterparts of 14 staged attention kernels over 16 KB, as recorded in `docs/primitives.md`. A test fails if that set changes.

@@ -290,6 +290,45 @@ abstract class InferenceConformance {
         }
     }
 
+    /**
+     * Fast exact mode (contract v2 C2.8): RMS norm in reproducible mode, the mean as the sum times the host's fl(1/n) and
+     * the reciprocal square root Norms.fixedRsqrt, equals its CPU twin bit for bit at the 8B width, on every backend.
+     */
+    @Test void fastExactRmsNormEqualsItsTwin() {
+        int n = 4096;
+        float eps = 1e-5f;
+        var r = new SplittableRandom(4242);
+        for (int rows : new int[] {1, 16}) {
+            float[] x = values(rows * n, r, 4, Precision.FP16), w = values(n, r, 1, Precision.FP32);
+            byte[] got = new org.dynamisengine.gpu.api.compute.kit.KitOptions(true, false).call(() -> {
+                try (var norms = Norms.create(device, Precision.FP16, Precision.FP16); var gx = buffer(2L * rows * n);
+                     var gw = buffer(4L * n); var gy = buffer(2L * rows * n)) {
+                    return run(e -> {
+                        e.upload(gx, encode(x, Precision.FP16)).upload(gw, encode(w, Precision.FP32));
+                        norms.encode(e, Norms.Kind.RMS, gx, null, null, gw, null, gy, Norms.Shape.of(rows, n, eps));
+                        return e.download(gy);
+                    });
+                }
+            });
+            var b = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN);
+            for (int row = 0; row < rows; row++) {
+                // the kernel's order: 256 thread partials over j = t, t + 256, ..., then the kit's tree (width halving)
+                float[] red = new float[256];
+                for (int t = 0; t < 256; t++) {
+                    float partial = 0f;
+                    for (int j = t; j < n; j += 256) { float v = x[row * n + j]; partial = partial + v * v; }
+                    red[t] = partial;
+                }
+                for (int width = 128; width > 0; width /= 2) for (int t = 0; t < width; t++) red[t] = red[t] + red[t + width];
+                float inv = Norms.fixedRsqrt(red[0] * (1f / n) + eps);
+                for (int j = 0; j < n; j++) {
+                    short expect = Float.floatToFloat16((x[row * n + j] - 0f) * inv * w[j]);
+                    assertEquals(expect, b.getShort(2 * (row * n + j)), "rows " + rows + " row " + row + " element " + j);
+                }
+            }
+        }
+    }
+
     // --- sampling --------------------------------------------------------------------------------------------------
 
     /** Row r draws the token at position {@code first + r}. */

@@ -10,7 +10,8 @@
 //
 // One group of 256 threads per row; the sums are combined in a fixed tree (the kit's DG_GROUP_REDUCE), so a device's
 // result does not depend on scheduling. rsqrt and the division by n are the device's, so results are bounded, not
-// bit-identical across devices (Norms.contract).
+// bit-identical across devices (Norms.contract), except in reproducible mode (fast exact, contract v2 C2.8): the mean
+// is the sum times the host's fl(1/n), and the reciprocal square root is fixedRsqrt, so every device gives the same bits.
 #include "dynamis/kit.slang"
 #include "quant_common.slang"
 
@@ -39,6 +40,7 @@ struct NormParams
     uint bias;       // LayerNorm: + b
     uint gridX;
     uint inPlace;    // h is x (one binding: x is read through h)
+    float invN;      // fl(1 / n), from the host: reproducible mode's mean
 };
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<IN_T> x;
@@ -50,6 +52,23 @@ struct NormParams
 [[vk::push_constant]] ConstantBuffer<NormParams> p;
 
 static const uint THREADS = 256;
+[vk::constant_id(5)] const uint REPRODUCIBLE_MATH = 0;
+
+// Fast exact mode's reciprocal square root (Norms.fixedRsqrt): the classic estimate, then three Newton steps
+// y = y fma(-x/2, fl(y y), 1.5), each operation rounded as written. Subnormal x is scaled by 2^24 (the result by
+// 2^12). 0 gives +inf, +inf gives 0, a negative value or NaN gives NaN.
+float fixedRsqrt(float x)
+{
+    if (!(x > 0.0f)) return x == 0.0f ? asfloat(0x7F800000u) : asfloat(0x7FC00000u);
+    if (x == asfloat(0x7F800000u)) return 0.0f;
+    float scale = 1.0f;
+    if (x < asfloat(0x00800000u)) { x = x * 16777216.0f; scale = 4096.0f; }
+    float y = asfloat(0x5F375A86u - (asuint(x) >> 1));
+    float hx = 0.5f * x;
+    [ForceUnroll]
+    for (int i = 0; i < 3; i++) y = y * fma(-hx, y * y, 1.5f);
+    return y * scale;
+}
 groupshared float red[THREADS];
 groupshared float rowStat;   // its own variable: see the kit's groupshared rules
 
@@ -97,7 +116,7 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     float mean = 0.0f, var;
     if (p.layer != 0)
     {
-        mean = first / float(n);
+        mean = REPRODUCIBLE_MATH != 0 ? first * p.invN : first / float(n);
         // pass 2: the variance about the mean
         partial = 0.0f;
         for (uint j = t; j < n; j += THREADS)
@@ -105,10 +124,10 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
             float d = value(r, j) - mean;
             partial = partial + d * d;
         }
-        var = groupSum(t, partial) / float(n);
+        var = REPRODUCIBLE_MATH != 0 ? groupSum(t, partial) * p.invN : groupSum(t, partial) / float(n);
     }
-    else var = first / float(n);
-    float inv = rsqrt(var + p.eps);
+    else var = REPRODUCIBLE_MATH != 0 ? first * p.invN : first / float(n);
+    float inv = REPRODUCIBLE_MATH != 0 ? fixedRsqrt(var + p.eps) : rsqrt(var + p.eps);
 
     // pass 3: the output
     for (uint j = t; j < n; j += THREADS)

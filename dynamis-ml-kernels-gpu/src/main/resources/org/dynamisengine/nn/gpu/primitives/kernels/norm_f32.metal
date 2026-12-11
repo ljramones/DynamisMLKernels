@@ -33,6 +33,7 @@ struct NormParams_0
     uint bias_0;
     uint gridX_1;
     uint inPlace_0;
+    float invN_0;
 };
 
 struct KernelContext_0
@@ -102,6 +103,8 @@ float groupSum_0(uint t_0, float partial_0, KernelContext_0 thread* kernelContex
     return *_S1;
 }
 
+constant uint fc_REPRODUCIBLE_MATH_0 [[function_constant(5)]];
+constant uint REPRODUCIBLE_MATH_0 = is_function_constant_defined(fc_REPRODUCIBLE_MATH_0) ? fc_REPRODUCIBLE_MATH_0 : 0U;
 float value_0(uint r_0, uint j_0, KernelContext_0 thread* kernelContext_1)
 {
     float _S2;
@@ -116,12 +119,50 @@ float value_0(uint r_0, uint j_0, KernelContext_0 thread* kernelContext_1)
     return _S2;
 }
 
-[[kernel]] void norm_f32(uint3 group_1 [[threadgroup_position_in_grid]], uint3 local_0 [[thread_position_in_threadgroup]], NormParams_0 constant* p_1 [[buffer(6)]], float device* h_1 [[buffer(2)]], float device* x_1 [[buffer(0)]], float device* res_1 [[buffer(1)]], float device* w_1 [[buffer(3)]], float device* b_2 [[buffer(4)]], float device* y_1 [[buffer(5)]])
+float fixedRsqrt_0(float x_1)
+{
+    float _S3;
+    if(!(x_1 > 0.0))
+    {
+        if(x_1 == 0.0)
+        {
+            _S3 = (as_type<float>((2139095040U)));
+        }
+        else
+        {
+            _S3 = (as_type<float>((2143289344U)));
+        }
+        return _S3;
+    }
+    if(x_1 == (as_type<float>((2139095040U))))
+    {
+        return 0.0;
+    }
+    float scale_0;
+    if(x_1 < (as_type<float>((8388608U))))
+    {
+        _S3 = x_1 * 1.6777216e+07;
+        scale_0 = 4096.0;
+    }
+    else
+    {
+        _S3 = x_1;
+        scale_0 = 1.0;
+    }
+    float _S4 = (as_type<float>((1597463174U - ((as_type<uint>((_S3))) >> 1U))));
+    float _S5 = 0.5 * _S3;
+    float _S6 = - _S5;
+    float _S7 = _S4 * fma(_S6, _S4 * _S4, 1.5);
+    float _S8 = _S7 * fma(_S6, _S7 * _S7, 1.5);
+    return _S8 * fma(_S6, _S8 * _S8, 1.5) * scale_0;
+}
+
+[[kernel]] void norm_f32(uint3 group_1 [[threadgroup_position_in_grid]], uint3 local_0 [[thread_position_in_threadgroup]], NormParams_0 constant* p_1 [[buffer(6)]], float device* h_1 [[buffer(2)]], float device* x_2 [[buffer(0)]], float device* res_1 [[buffer(1)]], float device* w_1 [[buffer(3)]], float device* b_2 [[buffer(4)]], float device* y_1 [[buffer(5)]])
 {
     thread KernelContext_0 kernelContext_2;
     (&kernelContext_2)->p_0 = p_1;
     (&kernelContext_2)->h_0 = h_1;
-    (&kernelContext_2)->x_0 = x_1;
+    (&kernelContext_2)->x_0 = x_2;
     (&kernelContext_2)->res_0 = res_1;
     (&kernelContext_2)->w_0 = w_1;
     (&kernelContext_2)->b_1 = b_2;
@@ -178,13 +219,20 @@ float value_0(uint r_0, uint j_0, KernelContext_0 thread* kernelContext_1)
         }
         j_1 = j_1 + 256U;
     }
-    float _S3 = groupSum_0(t_1, partial_1, &kernelContext_2);
+    float _S9 = groupSum_0(t_1, partial_1, &kernelContext_2);
     float mean_0;
     if(((&kernelContext_2)->p_0->layer_0) != 0U)
     {
-        float _S4 = float(n_1);
-        float _S5 = _S3 / _S4;
-        partial_1 = 0.0;
+        bool _S10 = REPRODUCIBLE_MATH_0 != 0U;
+        if(_S10)
+        {
+            partial_1 = _S9 * (&kernelContext_2)->p_0->invN_0;
+        }
+        else
+        {
+            partial_1 = _S9 / float(n_1);
+        }
+        xv_0 = 0.0;
         j_1 = t_1;
         for(;;)
         {
@@ -195,23 +243,46 @@ float value_0(uint r_0, uint j_0, KernelContext_0 thread* kernelContext_1)
             {
                 break;
             }
-            float _S6 = value_0(r_1, j_1, &kernelContext_2);
-            float d_0 = _S6 - _S5;
-            float _S7 = partial_1 + d_0 * d_0;
+            float _S11 = value_0(r_1, j_1, &kernelContext_2);
+            float d_0 = _S11 - partial_1;
+            float _S12 = xv_0 + d_0 * d_0;
             uint j_2 = j_1 + 256U;
-            partial_1 = _S7;
+            xv_0 = _S12;
             j_1 = j_2;
         }
-        float _S8 = groupSum_0(t_1, partial_1, &kernelContext_2);
-        xv_0 = _S8 / _S4;
-        mean_0 = _S5;
+        if(_S10)
+        {
+            float _S13 = groupSum_0(t_1, xv_0, &kernelContext_2);
+            xv_0 = _S13 * (&kernelContext_2)->p_0->invN_0;
+        }
+        else
+        {
+            float _S14 = groupSum_0(t_1, xv_0, &kernelContext_2);
+            xv_0 = _S14 / float(n_1);
+        }
+        mean_0 = partial_1;
     }
     else
     {
-        xv_0 = _S3 / float(n_1);
+        if(REPRODUCIBLE_MATH_0 != 0U)
+        {
+            partial_1 = _S9 * (&kernelContext_2)->p_0->invN_0;
+        }
+        else
+        {
+            partial_1 = _S9 / float(n_1);
+        }
+        xv_0 = partial_1;
         mean_0 = 0.0;
     }
-    float _S9 = rsqrt(xv_0 + (&kernelContext_2)->p_0->eps_0);
+    if(REPRODUCIBLE_MATH_0 != 0U)
+    {
+        partial_1 = fixedRsqrt_0(xv_0 + (&kernelContext_2)->p_0->eps_0);
+    }
+    else
+    {
+        partial_1 = rsqrt(xv_0 + (&kernelContext_2)->p_0->eps_0);
+    }
     j_1 = t_1;
     for(;;)
     {
@@ -222,8 +293,8 @@ float value_0(uint r_0, uint j_0, KernelContext_0 thread* kernelContext_1)
         {
             break;
         }
-        float _S10 = value_0(r_1, j_1, &kernelContext_2);
-        float v_2 = (_S10 - mean_0) * _S9 * *((&kernelContext_2)->w_0+j_1);
+        float _S15 = value_0(r_1, j_1, &kernelContext_2);
+        float v_2 = (_S15 - mean_0) * partial_1 * *((&kernelContext_2)->w_0+j_1);
         if(((&kernelContext_2)->p_0->bias_0) != 0U)
         {
             v_0 = v_2 + *((&kernelContext_2)->b_1+j_1);

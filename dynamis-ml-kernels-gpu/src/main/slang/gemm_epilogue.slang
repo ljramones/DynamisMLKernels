@@ -4,8 +4,12 @@
 // OUT_T: r + bias (per column j or per row i, shared by the batch); the activation (ReLU with Java max semantics,
 // GELU in its tanh form, SiLU); r * gate; r + residual. Gate and residual are laid out as C (ldc, strideC); bias,
 // gate and residual have C's element type. Bias, ReLU, gate and residual round as written, so the fixed-order
-// kernels stay bit for bit with GemmF16's references; GELU and SiLU use the device's exp and are bounded.
+// kernels stay bit for bit with GemmF16's references; GELU and SiLU use the device's exp and are bounded, except in
+// reproducible mode (fast exact, contract v2 C2.8): SiLU is r * sigmoid(r) and GELU's tanh is the kit's, both software
+// (ReproducibleMath), so the epilogue is bit for bit on every device too.
+#include "dynamis/reproducible.slang"
 [[vk::push_constant]] ConstantBuffer<GemmParams> p;
+[vk::constant_id(8)] const uint REPRODUCIBLE_MATH = 0;
 
 static const float GELU_SCALE = 0.7978845608f;   // sqrt(2 / pi)
 static const float GELU_CUBIC = 0.044715f;
@@ -29,10 +33,10 @@ float gemmEpilogue(float r, uint i, uint j, uint idx, uint biasBase)
     {
         // tanh(u) = 1 - 2 / (exp(2u) + 1): exp's overflow gives 1, its underflow -1
         float u = GELU_SCALE * (r + GELU_CUBIC * r * r * r);
-        float t = 1.0f - 2.0f / (exp(2.0f * u) + 1.0f);
+        float t = REPRODUCIBLE_MATH != 0 ? reproducibleTanh(u) : 1.0f - 2.0f / (exp(2.0f * u) + 1.0f);
         r = 0.5f * r * (1.0f + t);
     }
-    else if (p.act == 3) r = r / (1.0f + exp(-r));
+    else if (p.act == 3) r = REPRODUCIBLE_MATH != 0 ? r * reproducibleSigmoid(r) : r / (1.0f + exp(-r));
     if (p.gated != 0) r = r * float(epGate[idx]);
     if (p.residual != 0) r = r + float(epResidual[idx]);
     return r;

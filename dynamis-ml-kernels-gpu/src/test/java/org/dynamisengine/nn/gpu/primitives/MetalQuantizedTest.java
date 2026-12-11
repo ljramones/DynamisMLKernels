@@ -56,7 +56,8 @@ class MetalQuantizedTest extends QuantizedConformance {
                     String label = format == QuantizedMatrix.Format.Q4K ? "qgemm.skinny.q4k.down" : "qgemm.skinny.q6k.down";
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
-                        assertEquals(List.of(label, "qgemm.skinny", "qgemm.tiled"),
+                        // fast exact (contract v2 C2.8): reproducible mode runs C2.1 at one row, here the packed kernel
+                        assertEquals(List.of(label, "qgemm.skinny", label),
                                 sub.dispatchTimings().stream().map(DispatchTiming::label).toList());
                     }
                     assertArrayEquals(stock.bytes(), direct.bytes());
@@ -104,7 +105,8 @@ class MetalQuantizedTest extends QuantizedConformance {
                     String label = format == QuantizedMatrix.Format.Q4K ? "qgemm.skinny.q4k.kv" : "qgemm.skinny.q6k.kv";
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
-                        assertEquals(List.of(label, "qgemm.skinny", "qgemm.tiled", "qgemm.skinny"),
+                        // fast exact (contract v2 C2.8): reproducible mode runs C2.1 at one row, here the packed kernel
+                        assertEquals(List.of(label, "qgemm.skinny", label, "qgemm.skinny"),
                                 sub.dispatchTimings().stream().map(DispatchTiming::label).toList());
                     }
                     assertArrayEquals(halfBytes(expected), direct.bytes());
