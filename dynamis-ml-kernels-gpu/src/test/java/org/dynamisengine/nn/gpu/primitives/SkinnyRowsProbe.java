@@ -123,6 +123,98 @@ class SkinnyRowsProbe {
         System.out.println(report);
     }
 
+    /**
+     * SKINNY variants (overnight 2026-12-11, Larry's commission step 4), opt-in with {@code -Dphase2a.skinnyVariants=,c4,...}
+     * (the empty name is today's kernel; list only variants that passed the W1 order test): R = 4 rows per weight load,
+     * m = 1, 2, 4, 8 and 16, the variants interleaved per cell, cold, under the stability rule; before timing, each
+     * variant's 16 rows equal today's kernel bit for bit. Reported against the scalar ceiling for SKINNY under C2.1
+     * (about 1.5x one row at 4 rows, 2.2x at 8, 3.5x at 16).
+     */
+    @Test void variants() {
+        String list = System.getProperty("phase2a.skinnyVariants");
+        org.junit.jupiter.api.Assumptions.assumeTrue(list != null, "set -Dphase2a.skinnyVariants");
+        var names = new ArrayList<String>(List.of(""));
+        for (String v : list.split(",")) if (!v.isBlank() && !names.contains(v.trim())) names.add(v.trim());
+        var cases = List.of(new Case("q/o", Format.Q4K, 4096, 4096), new Case("up/gate", Format.Q4K, 14336, 4096),
+                new Case("down", Format.Q4K, 4096, 14336), new Case("down", Format.Q6K, 4096, 14336));
+        double[] ceiling = {1, 1, 1.5, 2.2, 3.5};   // m = 1, 2 (not given), 4, 8, 16
+        int[] ms = {1, 2, 4, 8, 16};
+        var report = new StringBuilder("SKINNY-VARIANTS R=4, cold steady us per call | x today's 1 row | scalar ceiling | GB/s | repeats\n");
+        String savedVariant = QuantizedGemm.skinnyVariant;
+        int savedRows = QuantizedGemm.rowsPerLoad;
+        boolean first = true;
+        try (var g = QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, GemmF16.Input.FP16, Precision.FP16)) {
+            for (var c : cases) {
+                var r = new SplittableRandom(4343 ^ c.n() ^ ((long) c.k() << 20) ^ c.format().ordinal());
+                var w = new QuantizedMatrix(c.format(), 256, c.n(), c.k());
+                float[] values = new float[c.n() * c.k()];
+                for (int i = 0; i < values.length; i++) values[i] = (float) (r.nextGaussian() * 0.02);
+                byte[] packed = w.quantize(values);
+                byte[] up = packed.length % 4 == 0 ? packed : java.util.Arrays.copyOf(packed, (packed.length + 3) & ~3);
+                int copies = (int) Math.max(1, Math.ceilDiv(COLD_BYTES, (long) w.bytes()));
+                short[] a = new short[16 * c.k()];
+                for (int i = 0; i < a.length; i++) a[i] = Float.floatToFloat16((float) (r.nextGaussian()));
+                byte[] ab = QuantizedConformance.halfBytes(a);
+                var weights = new ArrayList<GpuBuffer>();
+                try (var ga = buffer(ab.length); var gc = buffer(2L * 16 * c.n())) {
+                    for (int i = 0; i < copies; i++) weights.add(buffer(up.length));
+                    try (var e = device.encoder()) {
+                        e.upload(ga, ab);
+                        for (var wb : weights) e.upload(wb, up);
+                        try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                    }
+                    QuantizedGemm.rowsPerLoad = 4;
+                    QuantizedGemm.skinnyVariant = "";
+                    byte[] today = once(g, ga, w, weights.get(0), gc, 16);
+                    var usable = new ArrayList<String>();
+                    for (String v : names) {
+                        QuantizedGemm.skinnyVariant = v;
+                        try {
+                            byte[] got = once(g, ga, w, weights.get(0), gc, 16);
+                            if (java.util.Arrays.equals(today, got)) usable.add(v);
+                            else report.append(String.format(Locale.ROOT, "%s %s: variant '%s' DIFFERS from today's kernel at 16 rows: not timed%n", c.name(), c.format(), v));
+                        } catch (RuntimeException ex) {
+                            report.append(String.format(Locale.ROOT, "%s %s: variant '%s' failed (%s): not timed%n", c.name(), c.format(), v, ex.getMessage()));
+                        }
+                    }
+                    double one = 0;
+                    for (int mi = 0; mi < ms.length; mi++) {
+                        int m = ms[mi];
+                        for (int pass = 0; pass < (first ? 2 : 1); pass++) {   // the first timed cell of the process is discarded
+                            for (String v : usable) {
+                                QuantizedGemm.skinnyVariant = v;
+                                QuantizedGemm.rowsPerLoad = m == 1 ? 0 : 4;
+                                int[] next = {0};
+                                Consumer<GpuCommandEncoder> call = e -> {
+                                    g.encode(e, ga, w, weights.get(next[0]), gc, GemmF16.Shape.ofTransposedB(m, c.n(), c.k(), 1, 0));
+                                    next[0] = (next[0] + 1) % weights.size();
+                                };
+                                double est = probe(call);
+                                List<Double> runs = new ArrayList<>();
+                                do { runs.add(steady(call, est, weights.size())); }
+                                while (runs.size() < 8 && (runs.size() < 2 || Math.abs(runs.get(runs.size() - 1) / runs.get(runs.size() - 2) - 1) > 0.01));
+                                double us = runs.get(runs.size() - 1);
+                                boolean discarded = first && pass == 0;
+                                if (!discarded && m == 1 && v.isEmpty()) one = us;
+                                report.append(String.format(Locale.ROOT, "%s%-8s %s | m %2d | %-6s | %8.1f | %5.2f | %4.1f | %6.1f | %d%s%n",
+                                        discarded ? "(discarded) " : "", c.name(), c.format(), m, v.isEmpty() ? "today" : v, us,
+                                        one > 0 ? us / one : 0, ceiling[mi], w.bytes() / us / 1e3, runs.size(), runs.size() == 8 ? " (unstable)" : ""));
+                            }
+                            if (first && pass == 0) continue;
+                        }
+                        first = false;
+                    }
+                } finally {
+                    weights.forEach(GpuBuffer::close);
+                }
+            }
+        } finally {
+            QuantizedGemm.skinnyVariant = savedVariant;
+            QuantizedGemm.rowsPerLoad = savedRows;
+        }
+        System.out.println(report);
+    }
+
     byte[] once(QuantizedGemm g, GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, GpuBuffer c, int m) {
         try (var e = device.encoder()) {
             g.encode(e, a, w, packed, c, GemmF16.Shape.ofTransposedB(m, w.rows(), w.cols(), 1, 0));

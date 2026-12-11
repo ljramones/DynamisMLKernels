@@ -80,6 +80,29 @@ public final class QuantizedGemm implements AutoCloseable {
     /** SKINNY columns per 256-thread group: 256 / threads per column set, 2 columns per thread. */
     static int skinnyColumns(int threads) { return 256 / threads * 2; }
 
+    /**
+     * Phase 2a SKINNY variant (prototype, thread mapping only; each row's C2.1 sum unchanged): "" (today's), "c4" / "c8"
+     * (4 / 8 columns per thread), "sh" (the fixed tree as subgroup shuffles; the 32-thread mapping only), "st" (A staged
+     * once per group; K formats, at most 8 rows per group, even A offsets). {@code -Ddynamismlkernels.skinny.variant};
+     * tests set the field.
+     */
+    static volatile String skinnyVariant = System.getProperty("dynamismlkernels.skinny.variant", "");
+
+    /** SKINNY columns per group under {@link #skinnyVariant}. */
+    static int skinnyColumns(int threads, String variant) {
+        return 256 / threads * (variant.equals("c4") ? 4 : variant.equals("c8") ? 8 : 2);
+    }
+
+    /** Whether {@code variant} supports this mapping (threads per column set), rows tier and weight format. */
+    static boolean skinnyVariantSupports(String variant, int threads, int tier, QuantizedMatrix w) {
+        return switch (variant) {
+            case "", "c4", "c8" -> true;
+            case "sh" -> threads == 32;
+            case "st" -> tier <= 8 && w.format().ordinal() >= QuantizedMatrix.Format.Q4K.ordinal();
+            default -> false;
+        };
+    }
+
     /** The thread mapping's specialization (constant 4). */
     static Map<Integer, Integer> mapping(int threads) { return Map.of(4, threads); }
     private static final List<Access> ACCESSES = List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ);
@@ -195,12 +218,17 @@ public final class QuantizedGemm implements AutoCloseable {
     /** The pipeline of {@code algorithm} for {@code w}'s format and block (and SKINNY's rows tier for m), compiled once. */
     private GpuComputePipeline pipeline(Algorithm algorithm, QuantizedMatrix w, int m) {
         int rows = algorithm == Algorithm.SKINNY ? rowsTier(m) : 0;
-        String key = algorithm + "/" + w.format() + "/" + w.block() + "/" + rows;
+        String variant = algorithm == Algorithm.SKINNY && input == Input.FP16 ? skinnyVariant : "";
+        if (!skinnyVariantSupports(variant, threads, rows, w))
+            throw new IllegalArgumentException("SKINNY variant " + variant + " does not support threads " + threads + ", rows " + rows + ", " + w.format());
+        String key = algorithm + "/" + w.format() + "/" + w.block() + "/" + rows + "/" + variant;
         var p = pipelines.get(key);
         if (p == null) {
             Map<String, Object> constants = new java.util.HashMap<>(Map.of("QFORMAT", w.format().ordinal(), "QBLOCK", w.block()));
             if (algorithm == Algorithm.SKINNY) { constants.put("QROWS", rows); constants.put("QTPC", threads); }
-            p = device.pipeline(GemmF16.KERNELS.pipeline(kernel(algorithm, input, output), ACCESSES, types(input, output),
+            String name = variant.isEmpty() ? kernel(algorithm, input, output)
+                    : "gemm_q_skinny_" + variant + (output == Precision.FP16 ? "_h" : "");
+            p = device.pipeline(GemmF16.KERNELS.pipeline(name, ACCESSES, types(input, output),
                     algorithm == Algorithm.SKINNY && threads == 32 ? Set.of(GpuCapabilities.SUBGROUP_SHUFFLE) : Set.of(), constants));
             pipelines.put(key, p);
         }
@@ -317,7 +345,10 @@ public final class QuantizedGemm implements AutoCloseable {
                 .u32("strideB", 0).u32("strideC", s.strideC()).bool("transA", false).u32("bias", epilogue.bias().ordinal())
                 .u32("act", epilogue.activation().ordinal()).bool("gated", epilogue.gated()).bool("residual", epilogue.residual())
                 .u32("qparams", w.parameterOffset() / 4).u32("qhigh", w.highOffset() / 4).bytes();
-        var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads)), Math.ceilDiv(s.m(), rowsTier(s.m())), s.batch())
+        if (run == Algorithm.SKINNY && input == Input.FP16 && skinnyVariant.equals("st") && (s.lda() % 2 != 0 || s.strideA() % 2 != 0 || a.offset() % 4 != 0))
+            throw new IllegalArgumentException("SKINNY variant st needs even A offsets: " + s);
+        String variantNow = run == Algorithm.SKINNY && input == Input.FP16 ? skinnyVariant : "";
+        var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads, variantNow)), Math.ceilDiv(s.m(), rowsTier(s.m())), s.batch())
                 : new Dimensions(Math.ceilDiv(s.n(), TILE), Math.ceilDiv(s.m(), TILE), s.batch());
         return encoder.dispatch(pipeline(run, w, s.m()), Map.of(0, a, 1, packed, 2, c, 3, bias, 4, gate, 5, residual), params, groups,
                 run == Algorithm.SKINNY ? "qgemm.skinny" : "qgemm.tiled");
