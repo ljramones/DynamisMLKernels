@@ -174,8 +174,23 @@ public final class QuantizedGemm implements AutoCloseable {
         return input == Input.FP16 || output == Precision.FP16 ? Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16) : Set.of(GpuCapabilities.FP32);
     }
 
-    /** The rows of A a SKINNY pipeline computes: 1, 4 or 16, so decode holds one row of accumulators. */
-    static int rowsTier(int m) { return m <= 1 ? 1 : m <= 4 ? 4 : SKINNY_MAX_M; }
+    /**
+     * Rows of A per weight load (Phase 2a multi-row SKINNY investigation): with R > 0, SKINNY passes of more than one row
+     * run in groups of R rows (threadgroup row y takes rows y*R .. y*R+R-1), each loading the weights once for its R
+     * rows. A thread mapping outside the contract: each row's C2.1 sum is unchanged. 0 (default): one group of the rows
+     * tier. {@code -Ddynamismlkernels.skinny.rowsPerLoad=R}; tests set the field.
+     */
+    static volatile int rowsPerLoad = Integer.getInteger("dynamismlkernels.skinny.rowsPerLoad", 0);
+
+    /** The rows of A a SKINNY pipeline group computes: 1, 4 or 16, so decode holds one row of accumulators (or R). */
+    static int rowsTier(int m) {
+        int r = rowsPerLoad;
+        if (r > 0 && m > 1) return Math.min(r, SKINNY_MAX_M);
+        return m <= 1 ? 1 : m <= 4 ? 4 : SKINNY_MAX_M;
+    }
+
+    /** The SKINNY pipeline that a pass of m rows over {@code w} uses (probes: its limits). */
+    GpuComputePipeline skinnyPipeline(QuantizedMatrix w, int m) { return pipeline(Algorithm.SKINNY, w, m); }
 
     /** The pipeline of {@code algorithm} for {@code w}'s format and block (and SKINNY's rows tier for m), compiled once. */
     private GpuComputePipeline pipeline(Algorithm algorithm, QuantizedMatrix w, int m) {
@@ -302,7 +317,7 @@ public final class QuantizedGemm implements AutoCloseable {
                 .u32("strideB", 0).u32("strideC", s.strideC()).bool("transA", false).u32("bias", epilogue.bias().ordinal())
                 .u32("act", epilogue.activation().ordinal()).bool("gated", epilogue.gated()).bool("residual", epilogue.residual())
                 .u32("qparams", w.parameterOffset() / 4).u32("qhigh", w.highOffset() / 4).bytes();
-        var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads)), 1, s.batch())
+        var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads)), Math.ceilDiv(s.m(), rowsTier(s.m())), s.batch())
                 : new Dimensions(Math.ceilDiv(s.n(), TILE), Math.ceilDiv(s.m(), TILE), s.batch());
         return encoder.dispatch(pipeline(run, w, s.m()), Map.of(0, a, 1, packed, 2, c, 3, bias, 4, gate, 5, residual), params, groups,
                 run == Algorithm.SKINNY ? "qgemm.skinny" : "qgemm.tiled");
