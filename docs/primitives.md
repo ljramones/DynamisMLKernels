@@ -484,43 +484,45 @@ token).
 
 ### `Sampler`
 
-A token from each row of FP32 logits, into a uint32 GPU buffer. Since 1.10.1 a row is spread across the GPU:
+A token from each row of FP32 logits, into a uint32 GPU buffer the next step's embedding reads; reading it back is optional.
 
-- **Stage 1 (`sample.chunks`):** one group of 1024 threads per chunk of 1024 logits, for the chunk's max, its first
-  argmax and its sum of weights. With top-k or top-p, it also sorts the chunk into runs of 256.
-- **Small top-k:** for at least 64 chunks and k up to 64, `sample.bounds` finds each chunk's winner and its strongest
-  minimum over complete 64-token windows. The row's k-th largest logit bounds these minima from above. A second
-  lower bound comes from ranking 128 disjoint bucket winners by logit and then token index. Each `sample.filter`
-  group compacts all tokens that meet both bounds, sorts the survivors and emits one list of k entries for its chunk.
-  A chunk can retain all 1024 tokens. The candidate buffers use 16 × k bytes per chunk across both pairs (640 bytes
-  at k = 40).
-- **Subgroup sorting:** for other restricted draws with at least 64 chunks, devices with subgroup shuffle and arithmetic can exchange the
-  short bitonic strides in registers. Long strides use group memory. The kernel checks lane ordering and active
-  width, and can use group memory for every stride.
-- **Merge rounds (`sample.merge`, top-k or top-p only):** each group merges a power of two of sorted lists (a
-  pairwise merge tree, one binary search per element and level) and keeps the first k.
-- **Stage 2 (`sample.final`):** one group per row combines the chunks, merges the last lists, and draws.
+**Contract v2, C2.7 (0.2.0):** Gumbel-max with counter-based noise keyed on (seed, absolute position, token id). Each row brings its own `Sampler.Draw`, its settings and the absolute position of the token it draws, so a row draws the same token alone, in any batch, in any row order, in a verify pass or as a coupled drafter's row. `Sampler.reference` is the CPU twin: every backend gives its token bit for bit.
 
 ```java
-var settings = new Sampler.Settings(0.8f, 40, 0.95f, seed);   // temperature, top-k, top-p, seed
-sampler.encode(encoder, logits, token, Sampler.Shape.of(1, vocab), settings, step);
+var settings = new Sampler.Settings(0.8f, 40, 0.95f, seed);         // temperature, top-k, top-p, seed
+sampler.encode(encoder, logits, token, Sampler.Shape.of(1, vocab), settings, position);
 embedding.encode(encoder, token, 1, table, tableBuffer, x, dim);    // the next step reads the token on the GPU
+// rows that differ: sampler.encode(encoder, logits, tokens, shape, List.of(new Sampler.Draw(a, 4096), new Sampler.Draw(b, 77)))
 ```
 
-- **Greedy** (temperature 0 or `k = 1`): the first index of the largest logit, with NaN counting as -infinity.
-- **Sampling:** weights `exp((l - max) / T)`.
-  - **Without top-k and top-p:** over the whole vocabulary, in index order: a chunk is drawn by its total weight,
-    then a token within it.
-  - **With them:** over the k largest (`k <= 1024`), sorted by logit then index, and cut at top-p. Top-p alone
-    takes the 1024 largest.
-  - **The draw:** `u = rand * total`, with `rand` from a counter-based hash of (seed, row, step); the token is the
-    first whose running sum exceeds u.
-- **Accuracy:**
-  - **Greedy:** exact.
-  - **Repeatable:** the same seed and step give the same token on a device.
-  - **Across devices:** tokens agree unless the draw falls within exp's error of a boundary.
-  - **Measured:** in every test, all three backends matched `Sampler.reference` on every draw, and the draws
-    follow the softmax.
+- **Logits:** NaN counts as -infinity and -0 as +0.
+- **Greedy** (temperature 0 or `k = 1`): the first index of the largest logit.
+- **Keys:**
+  - `s_i = fl(l_i r)`, with `r = fl(1 / T)` from the host. Temperatures whose reciprocal overflows are rejected.
+  - Noise `g = -log(-log u)` with the kit's software log, where `u = (2 (h >> 9) + 1) 2^-24` is exact and in (0, 1), and `h` is a hash of (seed, position, token).
+  - `key_i = fl(s_i + g_i)`.
+- **Without top-k and top-p:** the largest key over the whole vocabulary, ties to the lowest token id. Stage 1 (`sample.gumbel`) writes each chunk's largest key, and stage 2 reduces them. A max is exact in any order.
+- **With them:**
+  - **Candidates:** the K largest logits sorted by logit, then index: K = k, or the 1024 largest with top-p alone.
+  - **Weights:** `w_j = exp(fl(s_j - s_0))` with the kit's software exp, 0 below -70.
+  - **Cut:** the total and the running sum go left to right in sorted order, and the cut is the first `j` whose running sum reaches `fl(p W)`.
+  - **Token:** the largest key among positions 0..cut, ties to the lowest token id.
+- **Stages:**
+  - **Stage 1, top-k or top-p (`sample.chunks`):** one group of 1024 threads per chunk of 1024 logits, for the chunk's max and first index. It sorts the chunk into runs of 256.
+  - **Small top-k:** for at least 64 chunks and K up to 64, `sample.bounds` finds each chunk's winner and its strongest minimum over complete 64-token windows, and `sample.filter` compacts the tokens that meet both lower bounds and emits one sorted list of K entries per chunk.
+  - **Subgroup sorting:** on devices with subgroup shuffle and arithmetic, other restricted draws over at least 64 chunks exchange the short bitonic strides in registers (`sample.shuffle`).
+  - **Merge rounds (`sample.merge`):** each group merges a power of two of sorted lists and keeps the first K.
+  - **Stage 2 (`sample.final`):** one group per row draws.
+  - **Rows of different settings:** the candidate lists hold the largest K any row needs, and each row draws among its own first k.
+- **Measured** (M4 Max, vocabulary 128,256, whole encode, against the 0.1.x inverse-CDF sampler):
+
+  | Mode | Before | Now |
+  |---|---:|---:|
+  | greedy | 11.8 µs | 9.3 µs |
+  | temperature | 17.2 µs | 16.5–20.2 µs |
+  | top-k 40 + top-p 0.95 | 44.1 µs | 48.7 µs |
+
+  Recording a draw costs the host about 5 µs.
 
 ### Activations and log-sum-exp
 
