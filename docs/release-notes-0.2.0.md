@@ -1,0 +1,26 @@
+# DynamisMLKernels 0.2.0 (draft)
+
+A draft, filled in as Phase 2a lands. 0.2.0 implements contract v2, and its GitHub release is written from this file at W6. Not released.
+
+## API changes
+
+- **`Sampler` (C2.7, W4):**
+  - `encode` takes each row's `Sampler.Draw`: its settings and the absolute position of the token it draws. There is also an overload for one `Settings` with one position per row.
+  - The `(settings, step)` overload, keyed on (seed, row, step), is removed. A one-row call `encode(encoder, logits, token, Shape.of(1, vocab), settings, n)` still compiles, but `n` is now the token's absolute position.
+  - `Sampler.reference(logits, offset, vocab, Draw)` replaces the `(…, settings, row, step)` form, and `Sampler.rand` is removed. `Sampler.gumbel(seed, position, token)` is new.
+  - `Settings` rejects a temperature whose reciprocal overflows.
+
+## Behaviour changes to check
+
+- **Sampled tokens change; greedy doesn't (C2.7, W4).**
+  - **The draw:** Gumbel-max keyed on (seed, absolute position, token id), with the kit's software exp and log. It replaces the inverse-CDF draw.
+  - **Independence:** a row's token depends only on its own logits, settings and position, never on the other rows of the dispatch.
+  - **Bit for bit:** every backend gives `Sampler.reference`'s token. The contract is FIXED / exact; before, it was device-ordered and bounded by exp.
+  - **Top-p without top-k** is computed over the 1,024 most likely tokens, as before. It is now part of the contract.
+- **Quantized GEMV bits change (C2.1, W1):** a 16-accumulator summation order, the same on every device.
+- **Decode attention bits change (C2.4, W2):** llama.cpp's vec-kernel arithmetic with fixed trees. Non-finite K or V written to the cache is reported (`NONFINITE_KEY` / `NONFINITE_VALUE`).
+- **Prefill attention bits change (C2.5, W3):** MLX's steel attention, with safe math, contraction off and the precise exp2.
+
+## Verification notes
+
+- **The Metal shader-validation job** runs the compact counterparts of 14 staged attention kernels over 16 KB, as recorded in `docs/primitives.md`. A test fails if that set changes.
