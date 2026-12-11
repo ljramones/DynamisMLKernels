@@ -478,6 +478,193 @@ class SkinnyMmaProbe {
         System.out.println(report);
     }
 
+    static final String MLX_SOURCE = "/org/dynamisengine/nn/gpu/primitives/prototype/mlx_qmv.metal";
+
+    /**
+     * Larry's prototype review item 2 (2026-12-11): MLX's own kernels in our harness, beside the prototype and today's
+     * SKINNY, cold, each dispatch completing before the next (the engine's dependent order), m = 1, 2, 4, 8 and 16 on the
+     * three shapes, GB/s reported. MLX's kernels read its affine 4-bit format at group 64 (weights, then FP16 scale and
+     * bias per 64): 4.5 bits per weight, as Q4_K. Arms, interleaved per cell:
+     * <ul>
+     *   <li>mlx-fast: MLX's single-row kernel (qmv_fast; m rows read the weights m times, as MLX runs them on that path);
+     *   <li>mlx-mma: MLX's matrix-unit kernel (affine_qmv_mma, WK 4, BN 16, TM 1 or 2), at every m;
+     *   <li>w4b16 and w8b16: the prototype in MLX's mapping and in its best mapping from the sweep;
+     *   <li>today: SKINNY (C2.1, default mapping).
+     * </ul>
+     * Before timing, both MLX kernels are checked at 16 rows against an FP64 reference of MLX's dequantization
+     * (x = q scale + bias) within FP16 output rounding plus an FP32 accumulation term.
+     */
+    @Test void mlxReference() {
+        byte[] mlxSource, protoSource;
+        try (var a = SkinnyMmaProbe.class.getResourceAsStream(MLX_SOURCE); var b = SkinnyMmaProbe.class.getResourceAsStream(SOURCE)) {
+            mlxSource = a.readAllBytes();
+            protoSource = b.readAllBytes();
+        } catch (IOException e) { throw new UncheckedIOException(e); }
+        var mlxBundle = new KernelBundle("phase2a.reference.mlx-qmv", "1", Map.of(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, mlxSource)));
+        var slots = new ArrayList<BindingLayout.BufferBinding>();
+        for (int i = 0; i < 8; i++) slots.add(new BindingLayout.BufferBinding(i, i == 4 ? Access.READ_WRITE : Access.READ, 4));
+        var mlxLayout = new BindingLayout(slots, 0);
+        var fast = device.pipeline(new PipelineDescriptor(mlxBundle, "mlx_qmv_fast", mlxLayout, new Dimensions(64, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of()));
+        var mma1 = device.pipeline(new PipelineDescriptor(mlxBundle, "mlx_qmv_mma_tm1", mlxLayout, new Dimensions(128, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of()));
+        var mma2 = device.pipeline(new PipelineDescriptor(mlxBundle, "mlx_qmv_mma_tm2", mlxLayout, new Dimensions(128, 1, 1), Map.of(), Set.of("FP32", "FP16"), Set.of()));
+        var protoBundle = new KernelBundle("phase2a.prototype.gemv-q4k-mma", "2", Map.of(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, protoSource)));
+        var protoLayout = new BindingLayout(List.of(new BindingLayout.BufferBinding(0, Access.READ, 4),
+                new BindingLayout.BufferBinding(1, Access.READ, 4), new BindingLayout.BufferBinding(2, Access.READ_WRITE, 4)), 16);
+        var proto = new java.util.LinkedHashMap<String, GpuComputePipeline[]>();
+        for (var v : List.of(new Variant("w4b16", 4, 16), new Variant("w8b16", 8, 16))) {
+            String base = v.name().equals("w4b16") ? "gemv_q4k_mma" : "gemv_q4k_mma_" + v.name();
+            var local = new Dimensions(32 * v.wk(), 1, 1);
+            proto.put(v.name(), new GpuComputePipeline[] {
+                    device.pipeline(new PipelineDescriptor(protoBundle, base + "_tm1", protoLayout, local, Map.of(), Set.of("FP32", "FP16"), Set.of())),
+                    device.pipeline(new PipelineDescriptor(protoBundle, base + "_tm2", protoLayout, local, Map.of(), Set.of("FP32", "FP16"), Set.of()))});
+        }
+        var report = new StringBuilder("SKINNY-MMA MLX reference, cold, dependent dispatches: us per call | GB/s | x the arm's own 1 row | x today's 1 row | repeats\n");
+        int[] ms = {1, 2, 4, 8, 16};
+        boolean first = true;
+        try (var g = QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, GemmF16.Input.FP16, Precision.FP16)) {
+            for (var c : CASES) {
+                int n = c.n(), k = c.k(), groups = k / 64;
+                var r = new SplittableRandom(5454 ^ n ^ ((long) k << 20));
+                // MLX affine 4-bit, group 64
+                int[] wq = new int[n * k / 8];
+                for (int i = 0; i < wq.length; i++) wq[i] = r.nextInt();
+                short[] sc = new short[n * groups], bi = new short[n * groups];
+                for (int i = 0; i < sc.length; i++) {
+                    sc[i] = Float.floatToFloat16((float) (0.002 + 0.004 * r.nextDouble()));
+                    bi[i] = Float.floatToFloat16((float) (-0.03 + 0.01 * r.nextGaussian()));
+                }
+                var wb = ByteBuffer.allocate(4 * wq.length).order(ByteOrder.LITTLE_ENDIAN);
+                for (int v : wq) wb.putInt(v);
+                byte[] wBytes = wb.array(), sBytes = QuantizedConformance.halfBytes(sc), bBytes = QuantizedConformance.halfBytes(bi);
+                long mlxBytes = wBytes.length + sBytes.length + bBytes.length;
+                // Q4_K for the prototype and today's SKINNY
+                var w = new QuantizedMatrix(Format.Q4K, 256, n, k);
+                float[] values = new float[n * k];
+                for (int i = 0; i < values.length; i++) values[i] = (float) (r.nextGaussian() * 0.02);
+                byte[] packed = w.quantize(values);
+                byte[] up = packed.length % 4 == 0 ? packed : java.util.Arrays.copyOf(packed, (packed.length + 3) & ~3);
+                short[][] x = new short[16][k];
+                for (short[] xr : x) for (int i = 0; i < xr.length; i++) xr[i] = Float.floatToFloat16((float) r.nextGaussian());
+                byte[] ab = rows(x, IntStream.range(0, 16).toArray());
+                int mlxCopies = (int) Math.max(1, Math.ceilDiv(COLD_BYTES, mlxBytes)), qCopies = (int) Math.max(1, Math.ceilDiv(COLD_BYTES, (long) w.bytes()));
+                var mw = new ArrayList<GpuBuffer[]>();
+                var qw = new ArrayList<GpuBuffer>();
+                var ints = new java.util.HashMap<Integer, GpuBuffer>();
+                try (var gx = buffer(ab.length); var gy = buffer(2L * 16 * n)) {
+                    try (var e = device.encoder()) {
+                        e.upload(gx, ab);
+                        for (int i = 0; i < mlxCopies; i++) {
+                            var set = new GpuBuffer[] {buffer(wBytes.length), buffer(sBytes.length), buffer(bBytes.length)};
+                            e.upload(set[0], wBytes).upload(set[1], sBytes).upload(set[2], bBytes);
+                            mw.add(set);
+                        }
+                        for (int i = 0; i < qCopies; i++) { var b = buffer(up.length); e.upload(b, up); qw.add(b); }
+                        for (int v : new int[] {k, n, 1, 2, 4, 8, 16}) {
+                            if (ints.containsKey(v)) continue;
+                            var b = buffer(4);
+                            e.upload(b, ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(v).array());
+                            ints.put(v, b);
+                        }
+                        try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                    }
+                    java.util.function.BiFunction<String, Integer, Consumer<GpuCommandEncoder>> arm = (name, m) -> {
+                        int[] next = {0};
+                        switch (name) {
+                            case "mlx-fast", "mlx-mma" -> {
+                                boolean isFast = name.equals("mlx-fast");
+                                var pipe = isFast ? fast : (m <= 8 ? mma1 : mma2);
+                                var grid = isFast ? new Dimensions(m, n / 8, 1) : new Dimensions(n / 16, 1, 1);
+                                return e -> {
+                                    var set = mw.get(next[0]);
+                                    e.dispatch(pipe, Map.of(0, set[0], 1, set[1], 2, set[2], 3, gx, 4, gy, 5, ints.get(k), 6, ints.get(n), 7, ints.get(m)), new byte[0], grid);
+                                    next[0] = (next[0] + 1) % mw.size();
+                                };
+                            }
+                            case "today" -> {
+                                return e -> {
+                                    QuantizedGemm.skinnyVariant = "";
+                                    QuantizedGemm.rowsPerLoad = 0;
+                                    g.encode(e, gx, w, qw.get(next[0]), gy, GemmF16.Shape.ofTransposedB(m, n, k, 1, 0));
+                                    next[0] = (next[0] + 1) % qw.size();
+                                };
+                            }
+                            default -> {
+                                var pp = proto.get(name);
+                                int bn = 16;
+                                byte[] pr = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putInt(m).putInt(n).putInt(k).putInt((int) w.parameterOffset()).array();
+                                return e -> {
+                                    e.dispatch(m <= 8 ? pp[0] : pp[1], Map.of(0, gx, 1, qw.get(next[0]), 2, gy), pr, new Dimensions(n / bn, 1, 1));
+                                    next[0] = (next[0] + 1) % qw.size();
+                                };
+                            }
+                        }
+                    };
+                    // correctness of both MLX kernels at 16 rows against FP64 of MLX's dequantization
+                    for (String name : List.of("mlx-fast", "mlx-mma")) {
+                        byte[] got;
+                        try (var e = device.encoder()) {
+                            e.fill(gy, 0x7e007e00);
+                            arm.apply(name, 16).accept(e);
+                            var read = e.download(gy);
+                            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                            got = read.bytes();
+                        }
+                        var hv = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN);
+                        double worst = IntStream.range(0, 16 * n).parallel().mapToDouble(idx -> {
+                            int row = idx / n, o = idx % n;
+                            double sum = 0, mag = 0;
+                            for (int kk = 0; kk < k; kk++) {
+                                int q = (wq[(o * k + kk) / 8] >>> (4 * (kk % 8))) & 15;
+                                int gi = o * groups + kk / 64;
+                                double wv = q * (double) Float.float16ToFloat(sc[gi]) + Float.float16ToFloat(bi[gi]);
+                                double t = Float.float16ToFloat(x[row][kk]) * wv;
+                                sum += t; mag += Math.abs(t);
+                            }
+                            return Math.abs(Float.float16ToFloat(hv.getShort(2 * idx)) - sum) / (Math.abs(sum) * 0x1p-10 + 1e-5 * mag + 0x1p-24);
+                        }).max().orElse(0);
+                        assertTrue(worst <= 1, c + " " + name + ": outside the FP64 bound by " + worst);
+                        report.append(String.format(Locale.ROOT, "%-8s %s: FP64 bound use %.3f%n", c.name(), name, worst));
+                    }
+                    var own = new java.util.HashMap<String, Double>();
+                    double today1 = 0;
+                    List<String> arms = List.of("mlx-fast", "mlx-mma", "w4b16", "w8b16", "today");
+                    for (int m : ms) {
+                        for (int pass = 0; pass < (first ? 2 : 1); pass++) {
+                            for (String name : arms) {
+                                var call = arm.apply(name, m);
+                                int copies = name.startsWith("mlx") ? mw.size() : qw.size();
+                                double est = probe(call);
+                                List<Double> runs = new ArrayList<>();
+                                do { runs.add(steady(call, est, copies)); }
+                                while (runs.size() < 8 && (runs.size() < 2 || Math.abs(runs.get(runs.size() - 1) / runs.get(runs.size() - 2) - 1) > 0.01));
+                                double us = runs.get(runs.size() - 1);
+                                boolean discarded = first && pass == 0;
+                                long bytes = name.startsWith("mlx") ? mlxBytes : w.bytes();
+                                if (!discarded && m == 1) own.put(name, us);
+                                if (!discarded && m == 1 && name.equals("today")) today1 = us;
+                                report.append(String.format(Locale.ROOT, "%s%-8s %5d x %5d | m %2d | %-8s | %8.1f | %6.1f | %5.2f | %5.2f | %d%s%n",
+                                        discarded ? "(discarded) " : "", c.name(), n, k, m, name, us, bytes / us / 1e3,
+                                        own.containsKey(name) ? us / own.get(name) : 0, today1 > 0 ? us / today1 : 0,
+                                        runs.size(), runs.size() == 8 ? " (unstable)" : ""));
+                            }
+                        }
+                        first = false;
+                    }
+                } finally {
+                    mw.forEach(set -> { for (var b : set) b.close(); });
+                    qw.forEach(GpuBuffer::close);
+                    ints.values().forEach(GpuBuffer::close);
+                }
+            }
+        } finally {
+            QuantizedGemm.skinnyVariant = "";
+            QuantizedGemm.rowsPerLoad = 0;
+            fast.close(); mma1.close(); mma2.close();
+            proto.values().forEach(a -> { a[0].close(); a[1].close(); });
+        }
+        System.out.println(report);
+    }
+
     /** One submission of 4 calls: microseconds per call, to size a measurement. */
     double probe(Consumer<GpuCommandEncoder> call) {
         try (var e = device.encoder()) {
