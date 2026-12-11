@@ -85,6 +85,56 @@ class PrefillAttentionAnchorProbe extends DecodeAttentionConformance {
         System.out.println(report);
     }
 
+    /**
+     * The short-pass crossover (Larry's W3 short-append decision, 2026-12-10): today's AttentionF16 against C2.5 for passes
+     * of 32, 40, 48, 56 and 64 rows over 8K and 32K prefixes, the rows being the last positions of the keys. The two are
+     * interleaved round by round until each one's last two measurements agree within 1% (at most 8 rounds); the first
+     * timed cell is measured once more and its first result discarded (protocol, 2026-12-10).
+     * {@code -Dphase2a.prefillCells=rows:keys,...} overrides the cells.
+     */
+    @Test void crossover() {
+        var r = new SplittableRandom(3121);
+        float scale = (float) (1 / Math.sqrt(128));
+        String given = System.getProperty("phase2a.prefillCells");
+        List<int[]> cells = new ArrayList<>();
+        if (given != null) {
+            for (String c : given.split(",")) cells.add(new int[] {Integer.parseInt(c.split(":")[0]), Integer.parseInt(c.split(":")[1])});
+        } else {
+            for (int prefix : new int[] {8192, 32768}) for (int rows : new int[] {32, 40, 48, 56, 64}) cells.add(new int[] {rows, prefix + rows});
+        }
+        cells.add(0, cells.get(0));   // the first timed cell, discarded
+        var report = new StringBuilder("CROSSOVER steady us per call: today (AttentionF16) | C2.5 | C2.5/today | rounds\n");
+        try (var today = AttentionF16.create(device, Precision.FP16); var c25 = PrefillAttention.create(device)) {
+            for (int ci = 0; ci < cells.size(); ci++) {
+                int rows = cells.get(ci)[0], keys = cells.get(ci)[1];
+                try (var f = fill(8, 128, keys, r.split())) {
+                    var q = queries(32, rows, 128, r.split());
+                    var qb = ByteBuffer.allocate(2 * 32 * rows * 128).order(ByteOrder.LITTLE_ENDIAN);
+                    for (short[][] h : q) for (short[] row : h) for (short x : row) qb.putShort(x);
+                    try (var gq = buffer(qb.capacity()); var go = buffer(qb.capacity())) {
+                        try (var e = device.encoder()) { e.upload(gq, qb.array()); try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); } }
+                        var shape = new AttentionF16.Shape(32, rows, keys, 128, scale, true, 8, keys);
+                        Consumer<GpuCommandEncoder> t = e -> today.encode(e, gq, f.cache(), 0, f.sequence(), go, shape);
+                        Consumer<GpuCommandEncoder> c = e -> c25.encode(e, gq, f.cache(), 0, f.sequence(), go, 32, rows, 0, scale);
+                        double et = probe(t), ec = probe(c);
+                        List<Double> lt = new ArrayList<>(), lc = new ArrayList<>();
+                        int rounds = 0; boolean stable = false;
+                        while (rounds < 8 && !stable) {
+                            lt.add(steady(t, et)); lc.add(steady(c, ec));
+                            rounds++;
+                            stable = rounds >= 2 && Math.abs(lt.get(rounds - 1) / lt.get(rounds - 2) - 1) <= 0.01
+                                    && Math.abs(lc.get(rounds - 1) / lc.get(rounds - 2) - 1) <= 0.01;
+                        }
+                        double vt = lt.get(rounds - 1), vc = lc.get(rounds - 1);
+                        report.append(String.format(Locale.ROOT, "%s%4d rows %6d keys | %8.1f | %8.1f | %.3f | %d%s%n", ci == 0 ? "(discarded) " : "",
+                                rows, keys, vt, vc, vc / vt, rounds, stable ? "" : " (unstable)"));
+                    }
+                }
+            }
+        }
+        System.out.println(report);
+    }
+
     /** The dispatch labels of one call (a profiled submission), to record which kernels today's path picked. */
     String labels(Consumer<GpuCommandEncoder> call) {
         try (var e = device.encoder()) {

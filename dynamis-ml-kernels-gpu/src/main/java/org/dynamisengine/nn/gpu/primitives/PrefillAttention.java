@@ -28,6 +28,13 @@ import org.dynamisengine.gpu.api.compute.kit.ParameterLayout;
  * <b>Conformance:</b> same-device repeatability, row invariance (a row's bits don't depend on the other rows of its pass
  * or on how the rows are split into passes) and the same-chunking contract (C2.6) hold bit for bit; across devices and
  * against a CPU reference the result is within a tolerance.
+ * <p>
+ * <b>Short passes</b> (Larry's W3 short-append decision, 2026-12-10): this kernel gives a pass of up to 64 rows only
+ * {@code ceil(rows / 32) * heads} threadgroups, each walking every key, so {@link AttentionF16} (GQA-packed 16-row tiles,
+ * keys split across about 256 groups) is faster up to 48 rows. Engines run prefill-form segments of 17-48 rows with
+ * AttentionF16, the second prefill kernel in the conformance inventory, and 49 rows and more with this one. The switch
+ * keys on each segment's own row count, never a packed pass's total (crossover: 48 rows 1.15x slower here, 49 rows 0.70x,
+ * over 8K and 32K keys).
  */
 public final class PrefillAttention implements AutoCloseable {
     /** MLX's FP16 block shape on this GPU family by head dimension: keys per block (BK) and SIMD groups across D (WN). */

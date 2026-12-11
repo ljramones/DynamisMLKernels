@@ -107,6 +107,52 @@ class MetalPrefillAttentionTest {
         }
     }
 
+    /**
+     * The second prefill kernel (Larry's W3 short-append decision, 2026-12-10): the engine runs prefill-form segments of
+     * 17-48 rows with AttentionF16 (paged, causal), above 48 with C2.5. Over head dimension 128 with 8 KV heads and 32
+     * query heads, passes of 17, 32, 45 and 48 rows over 391 and 1,100 keys are within the tolerance of the reference and
+     * repeat bit for bit (same pass, same bits: C2.6).
+     */
+    @Test void attentionF16ShortPassesConform() {
+        var r = new SplittableRandom(3507);
+        int d = 128, kv = 8, heads = 32;
+        try (var a = AttentionF16.create(device, Precision.FP16)) {
+            for (int keys : new int[] {391, 1100})
+                for (int rows : new int[] {17, 32, 45, 48}) {
+                    var x = data(kv, d, keys, r.split());
+                    var q = queries(heads, rows, d, r.split());
+                    try (var c = cache(x, 64)) {
+                        short[] o = runF16(a, c, q, rows, keys), again = runF16(a, c, q, rows, keys);
+                        double worst = 0;
+                        for (int h = 0; h < heads; h++)
+                            for (int row = 0; row < rows; row++) {
+                                double[] want = reference(x, q[h][row], h / (heads / kv), keys - rows + row, 0, 1 / Math.sqrt(d));
+                                for (int i = 0; i < d; i++) worst = Math.max(worst, Math.abs(Float.float16ToFloat(o[(h * rows + row) * d + i]) - want[i]));
+                            }
+                        assertTrue(worst <= TOLERANCE, "AttentionF16 " + rows + " rows over " + keys + ": max |diff| " + worst);
+                        assertArrayEquals(o, again, "AttentionF16 " + rows + " rows over " + keys + ": repeat");
+                        System.out.printf("prefill AttentionF16 %d rows over %d keys: max |diff| %.2e, repeat bit-exact%n", rows, keys, worst);
+                    }
+                }
+        }
+    }
+
+    short[] runF16(AttentionF16 a, Cache c, short[][][] q, int rows, int keys) {
+        int heads = q.length, d = q[0][0].length;
+        var qb = ByteBuffer.allocate(2 * heads * rows * d).order(ByteOrder.LITTLE_ENDIAN);
+        for (int h = 0; h < heads; h++) for (int r = 0; r < rows; r++) for (short x : q[h][r]) qb.putShort(x);
+        try (var gq = buffer(qb.capacity()); var go = buffer(qb.capacity()); var e = device.encoder()) {
+            e.upload(gq, qb.array());
+            a.encode(e, gq, c.cache(), 0, c.sequence(), go, new AttentionF16.Shape(heads, rows, keys, d, (float) (1 / Math.sqrt(d)), true,
+                    c.cache().config().kvHeads(), keys));
+            var read = e.download(go);
+            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+            short[] out = new short[heads * rows * d];
+            ByteBuffer.wrap(read.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out);
+            return out;
+        }
+    }
+
     /** Row r of a pass of {@code rows} rows over {@code keys} keys sits at position keys - rows + r. FP64, C2.5's maths. */
     static double[] reference(Data x, short[] q, int kvHead, int position, int window, double scale) {
         int lo = window > 0 ? Math.max(0, position + 1 - window) : 0, d = x.d();
