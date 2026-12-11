@@ -206,6 +206,9 @@ abstract class QuantizedConformance {
                         QuantizedGemm.reference(QuantizedGemm.Algorithm.SKINNY, GemmF16.Elements.fp16(a), w, packed, expect, s,
                                 GemmF16.Epilogue.NONE, null, null, null);
                         byte[] got, ab = halfBytes(a);
+                        // Phase 2a SKINNY variant under test (-Ddynamismlkernels.skinny.variant): its unsupported combinations skipped
+                        int threadsNow = QuantizedGemm.threadsOverride != 0 ? QuantizedGemm.threadsOverride : 32;
+                        if (!QuantizedGemm.skinnyVariantSupports(QuantizedGemm.skinnyVariant, threadsNow, QuantizedGemm.rowsTier(m), w)) continue;
                         try (var g = QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, GemmF16.Input.FP16, Precision.FP32);
                              var ga = buffer(ab.length); var gw = buffer(packed.length); var gc = buffer(4L * expect.length);
                              var e = device.encoder()) {
@@ -218,7 +221,7 @@ abstract class QuantizedConformance {
                         var f = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
                         for (int i = 0; i < expect.length; i++)
                             assertEquals(Float.floatToRawIntBits(expect[i]), Float.floatToRawIntBits(f.get(i)),
-                                    "threads " + QuantizedGemm.threadsOverride + " rows per load " + QuantizedGemm.rowsPerLoad + " " + format
+                                    "variant '" + QuantizedGemm.skinnyVariant + "' threads " + QuantizedGemm.threadsOverride + " rows per load " + QuantizedGemm.rowsPerLoad + " " + format
                                             + " k=" + k + " m=" + m + " element " + i);
                     }
                 }
