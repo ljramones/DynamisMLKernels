@@ -27,6 +27,12 @@ for variant in compact staged; do
   mvn "${primitive_args[@]}" "-Dtest=$suite" -Dsurefire.failIfNoSpecifiedTests=false \
     "-Ddynamisgpu.test.attention.$variant=true" test
 done
+# Which staged attention variants this job actually ran (MetalAttentionTest.listsTheStagedVariantsThisRunCompiles): under
+# shader validation the ones over half the threadgroup limit are replaced by their compact kernels, and this says so.
+if [[ "$backend" == metal ]]; then
+  echo "Staged attention variants compiled in this $mode job:"
+  grep -h "^STAGING-VARIANTS" dynamis-ml-kernels-gpu/target/surefire-reports/TEST-*.MetalAttentionTest.xml || echo "  (none listed)"
+fi
 
 if [[ "$backend" == moltenvk ]]; then
   mvn "${primitive_args[@]}" -Dcompute.metal.required=true \

@@ -17,6 +17,76 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 class MetalAttentionTest extends AttentionConformance {
     @Override protected GpuProvider provider() { return new org.dynamisengine.gpu.metal.MetalProvider(); }
 
+    /**
+     * Lists, for the job log, which staged attention variants this run actually compiles (Larry's review, 2026-12-11: a run
+     * that substitutes the kernel it was asked to run says so). With staging forced, each kernel role, head dimension and
+     * output precision prints the bundle selected, its threadgroup memory, and whether the compact kernel stood in for
+     * the staged {@code _fast} one: under shader validation, which about doubles a kernel's threadgroup memory, the
+     * variants over half the device's limit are replaced. gpu-conformance.sh echoes these lines in both CI jobs. Also
+     * prints DynamisGPU's own record of substitutions ({@code KernelVariants.creationFallbacks}).
+     */
+    @Test void listsTheStagedVariantsThisRunCompiles() {
+        boolean validation = "1".equals(System.getenv("MTL_SHADER_VALIDATION"));
+        String mode = validation ? "validation" : "fidelity";
+        var lines = new java.util.ArrayList<String>();
+        var substitutedKernels = new java.util.TreeSet<String>();
+        int substituted = 0;
+        for (var precision : new Precision[] {Precision.FP16, Precision.FP32}) {
+            try (var a = AttentionF16.create(device, precision)) {
+                a.stagingForTest(AttentionF16.Staging.STAGED);
+                for (int d : new int[] {64, 128, 256}) {
+                    var roles = new java.util.LinkedHashMap<String, java.util.function.Supplier<GpuComputePipeline>>();
+                    roles.put("forward", () -> a.fusedPipelines(d).get(0));
+                    if (a.matrixPath(d)) roles.put("forward.simdgroup", () -> a.fusedPipelines(d).get(2));
+                    roles.put("backward.kv", () -> a.backwardPipelines(d, 2048).get(1));
+                    roles.put("backward.q", () -> a.backwardPipelines(d, 2048).get(2));
+                    if (a.matrixPath(d)) {
+                        roles.put("backward.kv.simdgroup", () -> a.matrixBackwardKV(d, 2048));
+                        roles.put("backward.q.simdgroup", () -> a.matrixBackwardQ(d, 2048));
+                    }
+                    for (var role : roles.entrySet()) {
+                        String line;
+                        try {
+                            var p = role.getValue().get();
+                            String bundle = p.descriptor().kernel().name().replace("dynamisgpu.primitives.", "");
+                            boolean fast = bundle.endsWith("_fast");
+                            if (!fast) {
+                                substituted++;
+                                substitutedKernels.add(bundle + "_fast/" + p.descriptor().entryPoint());
+                            }
+                            line = String.format(java.util.Locale.ROOT, "STAGING-VARIANTS|%s|%s|D %d|%s|%s|%s/%s|%d bytes", mode, role.getKey(), d,
+                                    precision, fast ? "staged" : "COMPACT (substituted)", bundle, p.descriptor().entryPoint(), p.limits().groupSharedBytes());
+                        } catch (RuntimeException e) {
+                            line = String.format(java.util.Locale.ROOT, "STAGING-VARIANTS|%s|%s|D %d|%s|not available (%s)", mode, role.getKey(), d, precision, e.getMessage());
+                        }
+                        lines.add(line);
+                    }
+                }
+            }
+        }
+        lines.add(String.format(java.util.Locale.ROOT, "STAGING-VARIANTS|%s|summary|%d compact kernels stood in for staged ones|DynamisGPU record: %s",
+                mode, substituted, org.dynamisengine.gpu.api.compute.kit.KernelVariants.creationFallbacks(device)));
+        System.out.println("Staged attention variants (one line each, so a line-anchored grep finds the first):");
+        lines.forEach(System.out::println);
+        if (!validation) assertEquals(0, substituted, "outside shader validation every staged variant fits: " + lines);
+        else assertEquals(EXCLUDED_UNDER_VALIDATION, substitutedKernels,
+                "the staged kernels shader validation replaces must match the record in docs/primitives.md: " + lines);
+    }
+
+    /**
+     * The staged kernels the Metal validation job can't run, recorded with the reason in docs/primitives.md ("Kernels the
+     * shader-validation job doesn't run", Larry's decision 2026-12-11): each is over half the 32,768-byte threadgroup
+     * limit, which shader validation about doubles. Staged bundle / entry point.
+     */
+    private static final java.util.SortedSet<String> EXCLUDED_UNDER_VALIDATION = new java.util.TreeSet<>(List.of(
+            "attn_flash_128_fast/attn_flash_128", "attn_flash_128_f32_fast/attn_flash_128_f32",
+            "attn_flash_256_fast/attn_flash_256", "attn_flash_256_f32_fast/attn_flash_256_f32",
+            "attn_flash_simdgroup_fast/attn_flash_128_simdgroup", "attn_flash_simdgroup_fast/attn_flash_128_f32_simdgroup",
+            "attn_bwd_kv_128_fast/attn_bwd_kv_128", "attn_bwd_q_128_fast/attn_bwd_q_128",
+            "attn_bwd_kv_256_fast/attn_bwd_kv_256", "attn_bwd_q_256_fast/attn_bwd_q_256",
+            "attn_bwd_simdgroup_fast/attn_bwd_kv_64_simdgroup", "attn_bwd_simdgroup_fast/attn_bwd_q_64_simdgroup",
+            "attn_bwd_simdgroup_fast/attn_bwd_kv_128_simdgroup", "attn_bwd_simdgroup_fast/attn_bwd_q_128_simdgroup"));
+
     @Test void matrixPipelinesFitTheDeviceBeforeDispatch() {
         org.junit.jupiter.api.Assumptions.assumeTrue(device.capabilities().shaderFeatures()
                 .contains(GpuCapabilities.SUBGROUP_MATRIX_F16));

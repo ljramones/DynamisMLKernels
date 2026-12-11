@@ -843,6 +843,29 @@ On an Apple M4 Max (native Metal), by GPU time (`-Dgemm.benchmark=true`).
     - 4096 scores per group: 550 us, since fewer groups fit a core;
     - one reduction tree for all rows: 87 against 57 us at 4096 keys.
 
+### Kernels the shader-validation job doesn't run (2026-12-11)
+
+Metal shader validation about doubles a kernel's threadgroup memory. A kernel over half the device's 32,768-byte limit can't be created under validation, and `KernelVariants.staging(fast, compact)` runs the compact kernel in its place. The Metal `validation` job therefore runs the compact counterparts of the 14 staged (`_fast`) kernels below. The `fidelity` job runs them, with staging forced, through the same conformance tests.
+
+The "Used by" column refers to the M4 Max Metal profile (`PrimitiveRoute`), which runs the compact portable forward, stages the matrix forward at D = 64 only, and stages backward at every length.
+
+| Kernels (staged bundle / entry point) | Threadgroup memory | Used by on Metal |
+|---|---:|---|
+| `attn_flash_128_fast` / `attn_flash_128`, `attn_flash_128_f32_fast` / `attn_flash_128_f32` | 24,896 bytes | forced staging only |
+| `attn_flash_256_fast` / `attn_flash_256`, `attn_flash_256_f32_fast` / `attn_flash_256_f32` | 26,816 | forced staging only |
+| `attn_flash_simdgroup_fast` / `attn_flash_128_simdgroup` and `attn_flash_128_f32_simdgroup` | 23,808 | forced staging only |
+| `attn_bwd_kv_128_fast` / `attn_bwd_kv_128`, `attn_bwd_q_128_fast` / `attn_bwd_q_128` | 22,912 / 21,888 | training backward at D = 128 where the matrix kernels don't serve (reproducible mode) |
+| `attn_bwd_kv_256_fast` / `attn_bwd_kv_256`, `attn_bwd_q_256_fast` / `attn_bwd_q_256` | 29,952 / 29,440 | training backward at D = 256, every length |
+| `attn_bwd_simdgroup_fast` / `attn_bwd_kv_64_simdgroup`, `attn_bwd_q_64_simdgroup` | 18,560 / 18,432 | NNJava training's backward attention at D = 64, every length |
+| `attn_bwd_simdgroup_fast` / `attn_bwd_kv_128_simdgroup`, `attn_bwd_q_128_simdgroup` | 30,848 / 26,624 | NNJava training's backward attention at D = 128, every length |
+
+- **Exposure:**
+  - **ExpressoInference dispatches none of them.** Its 17–48-row `AttentionF16` path uses the compact matrix flash `attn_flash_simdgroup` / `attn_flash_128_simdgroup` (15,616 bytes) and `attn_combine` (4,624 bytes), both validated (`EngineAttentionRoutingProbe`).
+  - **The backward kernels are NNJava training's path,** the matrix ones at every length on M4 Max, so the exposure is NNJava's. Shrinking them below 16,384 bytes belongs with NNJava's next training work.
+- **Kept honest:**
+  - `MetalAttentionTest.listsTheStagedVariantsThisRunCompiles` lists the bundle each run compiles. Under validation it fails if the substituted set differs from this table, so a new kernel over the limit, or one brought under it, has to update the record.
+  - From DynamisGPU's next release, `KernelVariants.creationFallbacks` also records each substitution with its reason.
+
 ## `PagedKvCache`
 
 Keys and values of many sequences in fixed-size pages of a pool (1.11.0).
