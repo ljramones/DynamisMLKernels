@@ -50,7 +50,9 @@ public final class Sampler implements AutoCloseable {
      *
      * @param temperature 0 for greedy
      * @param topK 0 for none, else 1 .. {@link #MAX_K}
-     * @param topP 1 for none, else (0, 1); with top-p but no top-k, the candidates are the 1024 largest
+     * @param topP 1 for none, else (0, 1); with top-p but no top-k, top-p is computed over the 1,024 most likely tokens.
+     *     The cap binds when their mass is below p: on coherent text on at most 1% of steps at T <= 1.0 and p <= 0.95, often
+     *     at p = 0.99 or T >= 1.2 (docs/primitives.md, Sampler)
      * @param seed the generator's seed; the noise is keyed on (seed, absolute position, token id)
      */
     public record Settings(float temperature, int topK, float topP, long seed) {

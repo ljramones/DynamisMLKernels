@@ -504,6 +504,20 @@ embedding.encode(encoder, token, 1, table, tableBuffer, x, dim);    // the next 
 - **Without top-k and top-p:** the largest key over the whole vocabulary, ties to the lowest token id. Stage 1 (`sample.gumbel`) writes each chunk's largest key, and stage 2 reduces them. A max is exact in any order.
 - **With them:**
   - **Candidates:** the K largest logits sorted by logit, then index: K = k, or the 1024 largest with top-p alone.
+- **Top-p without top-k is computed over the 1,024 most likely tokens.** Normalization and the cutoff cover those 1,024, so the cap binds when their probability mass at the chosen temperature is below p. The draw is then top-1,024 plus top-p over their mass. On coherent text it binds on at most 1% of steps at T ≤ 1.0 and p ≤ 0.95, and often at p = 0.99 or T ≥ 1.2.
+
+  Measured on Llama 3.1 8B Q4_K_M over 1,000 decode steps after a 4K prompt (text generated at T 0.7, top-p 0.9), as the share of steps where the cap binds:
+
+  | T | p 0.90 | p 0.95 | p 0.99 |
+  |---:|---:|---:|---:|
+  | 0.6 | 0% | 0% | 0% |
+  | 0.8 | 0% | 0% | 0.7% |
+  | 1.0 | 0.2% | 1.0% | 10.7% |
+  | 1.2 | 4.6% | 15.4% | 51% |
+  | 1.5 | 56% | 73% | 94% |
+  | 2.0 | 99% | 99.5% | 100% |
+
+  Predictable text binds less (after a 32K prompt: never through T 1.2), and incoherent text more.
   - **Weights:** `w_j = exp(fl(s_j - s_0))` with the kit's software exp, 0 below -70.
   - **Cut:** the total and the running sum go left to right in sorted order, and the cut is the first `j` whose running sum reaches `fl(p W)`.
   - **Token:** the largest key among positions 0..cut, ties to the lowest token id.

@@ -16,7 +16,7 @@ A draft, filled in as Phase 2a lands. 0.2.0 implements contract v2, and its GitH
   - **The draw:** Gumbel-max keyed on (seed, absolute position, token id), with the kit's software exp and log. It replaces the inverse-CDF draw.
   - **Independence:** a row's token depends only on its own logits, settings and position, never on the other rows of the dispatch.
   - **Bit for bit:** every backend gives `Sampler.reference`'s token. The contract is FIXED / exact; before, it was device-ordered and bounded by exp.
-  - **Top-p without top-k** is computed over the 1,024 most likely tokens, as before. It is now part of the contract.
+  - **Top-p without top-k** is computed over the 1,024 most likely tokens, as before. It is now part of the contract and documented with how often it binds: on at most 1% of steps at T ≤ 1.0 and p ≤ 0.95 on coherent text, and often at p = 0.99 or T ≥ 1.2 (`docs/primitives.md`).
 - **Quantized GEMV bits change (C2.1, W1):** a 16-accumulator summation order, the same on every device.
 - **Decode attention bits change (C2.4, W2):** llama.cpp's vec-kernel arithmetic with fixed trees. Non-finite K or V written to the cache is reported (`NONFINITE_KEY` / `NONFINITE_VALUE`).
 - **Prefill attention bits change (C2.5, W3):** MLX's steel attention, with safe math, contraction off and the precise exp2.
