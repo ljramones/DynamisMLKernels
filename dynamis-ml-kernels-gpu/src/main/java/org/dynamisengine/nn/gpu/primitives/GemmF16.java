@@ -386,7 +386,7 @@ public final class GemmF16 implements AutoCloseable {
          */
         static boolean skinnyApplies(Shape s) {
             if (s.m() > SKINNY_MAX_M || s.transposeA() || s.k() < 256) return false;
-            if (s.transposeB() || s.m() == 1) return true;
+            if (s.transposeB()) return true;   // SCRATCH: 1.14.1 rule for m = 1
             return Math.ceilDiv(s.n(), SKINNY_COLUMNS_N) * (long) s.batch() >= 32;
         }
         static double simdgroup(Shape s) {
