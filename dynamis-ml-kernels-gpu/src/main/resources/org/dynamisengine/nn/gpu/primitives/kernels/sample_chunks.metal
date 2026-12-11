@@ -66,22 +66,11 @@ bool before_0(float va_0, uint ia_0, float vb_0, uint ib_0)
     return _S4;
 }
 
-float dg_op_add_0(float a_0, float b_0)
-{
-    return a_0 + b_0;
-}
-
 struct SampleParams_0
 {
     uint rows_0;
     uint vocab_0;
     uint ldl_0;
-    float invT_0;
-    uint topK_0;
-    float topP_0;
-    uint seedLo_0;
-    uint seedHi_0;
-    uint step_0;
     uint chunks_0;
     uint restricted_0;
     uint lists_0;
@@ -145,12 +134,11 @@ struct KernelContext_0
     (*(&kernelContext_0)->sv_0)[t_0] = v_0;
     (*(&kernelContext_0)->si_0)[t_0] = idx_0;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S5 = t_0 < 512U;
     bool swap_0;
-    if(_S5)
+    if(t_0 < 512U)
     {
-        uint _S6 = t_0 + 512U;
-        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S6], (*(&kernelContext_0)->si_0)[_S6], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
+        uint _S5 = t_0 + 512U;
+        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S5], (*(&kernelContext_0)->si_0)[_S5], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
     }
     else
     {
@@ -158,15 +146,30 @@ struct KernelContext_0
     }
     if(swap_0)
     {
-        uint _S7 = t_0 + 512U;
-        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S7];
-        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S7];
+        uint _S6 = t_0 + 512U;
+        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S6];
+        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S6];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S8 = t_0 < 256U;
-    if(_S8)
+    if(t_0 < 256U)
     {
-        uint _S9 = t_0 + 256U;
+        uint _S7 = t_0 + 256U;
+        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S7], (*(&kernelContext_0)->si_0)[_S7], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
+    }
+    else
+    {
+        swap_0 = false;
+    }
+    if(swap_0)
+    {
+        uint _S8 = t_0 + 256U;
+        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S8];
+        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S8];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(t_0 < 128U)
+    {
+        uint _S9 = t_0 + 128U;
         swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S9], (*(&kernelContext_0)->si_0)[_S9], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
     }
     else
@@ -175,16 +178,15 @@ struct KernelContext_0
     }
     if(swap_0)
     {
-        uint _S10 = t_0 + 256U;
+        uint _S10 = t_0 + 128U;
         (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S10];
         (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S10];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S11 = t_0 < 128U;
-    if(_S11)
+    if(t_0 < 64U)
     {
-        uint _S12 = t_0 + 128U;
-        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S12], (*(&kernelContext_0)->si_0)[_S12], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
+        uint _S11 = t_0 + 64U;
+        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S11], (*(&kernelContext_0)->si_0)[_S11], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
     }
     else
     {
@@ -192,15 +194,30 @@ struct KernelContext_0
     }
     if(swap_0)
     {
-        uint _S13 = t_0 + 128U;
-        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S13];
-        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S13];
+        uint _S12 = t_0 + 64U;
+        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S12];
+        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S12];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S14 = t_0 < 64U;
-    if(_S14)
+    if(t_0 < 32U)
     {
-        uint _S15 = t_0 + 64U;
+        uint _S13 = t_0 + 32U;
+        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S13], (*(&kernelContext_0)->si_0)[_S13], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
+    }
+    else
+    {
+        swap_0 = false;
+    }
+    if(swap_0)
+    {
+        uint _S14 = t_0 + 32U;
+        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S14];
+        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S14];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(t_0 < 16U)
+    {
+        uint _S15 = t_0 + 16U;
         swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S15], (*(&kernelContext_0)->si_0)[_S15], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
     }
     else
@@ -209,16 +226,15 @@ struct KernelContext_0
     }
     if(swap_0)
     {
-        uint _S16 = t_0 + 64U;
+        uint _S16 = t_0 + 16U;
         (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S16];
         (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S16];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S17 = t_0 < 32U;
-    if(_S17)
+    if(t_0 < 8U)
     {
-        uint _S18 = t_0 + 32U;
-        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S18], (*(&kernelContext_0)->si_0)[_S18], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
+        uint _S17 = t_0 + 8U;
+        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S17], (*(&kernelContext_0)->si_0)[_S17], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
     }
     else
     {
@@ -226,15 +242,30 @@ struct KernelContext_0
     }
     if(swap_0)
     {
-        uint _S19 = t_0 + 32U;
-        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S19];
-        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S19];
+        uint _S18 = t_0 + 8U;
+        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S18];
+        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S18];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S20 = t_0 < 16U;
-    if(_S20)
+    if(t_0 < 4U)
     {
-        uint _S21 = t_0 + 16U;
+        uint _S19 = t_0 + 4U;
+        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S19], (*(&kernelContext_0)->si_0)[_S19], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
+    }
+    else
+    {
+        swap_0 = false;
+    }
+    if(swap_0)
+    {
+        uint _S20 = t_0 + 4U;
+        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S20];
+        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S20];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if(t_0 < 2U)
+    {
+        uint _S21 = t_0 + 2U;
         swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S21], (*(&kernelContext_0)->si_0)[_S21], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
     }
     else
@@ -243,16 +274,15 @@ struct KernelContext_0
     }
     if(swap_0)
     {
-        uint _S22 = t_0 + 16U;
+        uint _S22 = t_0 + 2U;
         (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S22];
         (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S22];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S23 = t_0 < 8U;
-    if(_S23)
+    if(t_0 < 1U)
     {
-        uint _S24 = t_0 + 8U;
-        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S24], (*(&kernelContext_0)->si_0)[_S24], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
+        uint _S23 = t_0 + 1U;
+        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S23], (*(&kernelContext_0)->si_0)[_S23], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
     }
     else
     {
@@ -260,64 +290,13 @@ struct KernelContext_0
     }
     if(swap_0)
     {
-        uint _S25 = t_0 + 8U;
-        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S25];
-        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S25];
+        uint _S24 = t_0 + 1U;
+        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S24];
+        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S24];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S26 = t_0 < 4U;
-    if(_S26)
-    {
-        uint _S27 = t_0 + 4U;
-        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S27], (*(&kernelContext_0)->si_0)[_S27], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
-    }
-    else
-    {
-        swap_0 = false;
-    }
-    if(swap_0)
-    {
-        uint _S28 = t_0 + 4U;
-        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S28];
-        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S28];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S29 = t_0 < 2U;
-    if(_S29)
-    {
-        uint _S30 = t_0 + 2U;
-        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S30], (*(&kernelContext_0)->si_0)[_S30], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
-    }
-    else
-    {
-        swap_0 = false;
-    }
-    if(swap_0)
-    {
-        uint _S31 = t_0 + 2U;
-        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S31];
-        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S31];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S32 = t_0 < 1U;
-    if(_S32)
-    {
-        uint _S33 = t_0 + 1U;
-        swap_0 = before_0((*(&kernelContext_0)->sv_0)[_S33], (*(&kernelContext_0)->si_0)[_S33], (*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->si_0)[t_0]);
-    }
-    else
-    {
-        swap_0 = false;
-    }
-    if(swap_0)
-    {
-        uint _S34 = t_0 + 1U;
-        (*(&kernelContext_0)->sv_0)[t_0] = (*(&kernelContext_0)->sv_0)[_S34];
-        (*(&kernelContext_0)->si_0)[t_0] = (*(&kernelContext_0)->si_0)[_S34];
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S35 = t_0 == 0U;
-    if(_S35)
+    bool _S25 = t_0 == 0U;
+    if(_S25)
     {
         *(&kernelContext_0)->gMax_0 = (*(&kernelContext_0)->sv_0)[int(0)];
         *(&kernelContext_0)->gIdx_0 = (*(&kernelContext_0)->si_0)[int(0)];
@@ -326,93 +305,15 @@ struct KernelContext_0
     float mx_0 = *(&kernelContext_0)->gMax_0;
     uint arg_0 = *(&kernelContext_0)->gIdx_0;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(valid_0)
+    if(_S25)
     {
-        swap_0 = mx_0 != (dg_negative_infinity_0());
-    }
-    else
-    {
-        swap_0 = false;
-    }
-    if(swap_0)
-    {
-        swap_0 = ((&kernelContext_0)->p_0->invT_0) > 0.0;
-    }
-    else
-    {
-        swap_0 = false;
-    }
-    float _S36;
-    if(swap_0)
-    {
-        _S36 = exp((v_0 - mx_0) * (&kernelContext_0)->p_0->invT_0);
-    }
-    else
-    {
-        _S36 = 0.0;
-    }
-    (*(&kernelContext_0)->sv_0)[t_0] = _S36;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S5)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 512U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S8)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 256U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S11)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 128U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S14)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 64U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S17)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 32U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S20)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 16U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S23)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 8U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S26)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 4U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S29)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 2U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S32)
-    {
-        (*(&kernelContext_0)->sv_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->sv_0)[t_0], (*(&kernelContext_0)->sv_0)[t_0 + 1U]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S35)
-    {
-        *((&kernelContext_0)->info_0+(row_0 * (&kernelContext_0)->p_0->chunks_0 + c_0)) = uint4((as_type<uint>((mx_0))), arg_0, (as_type<uint>(((*(&kernelContext_0)->sv_0)[int(0)]))), 0U);
+        *((&kernelContext_0)->info_0+(row_0 * (&kernelContext_0)->p_0->chunks_0 + c_0)) = uint4((as_type<uint>((mx_0))), arg_0, 0U, 0U);
     }
     if(((&kernelContext_0)->p_0->restricted_0) == 0U)
     {
         return;
     }
     uint stride_1;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
     (*(&kernelContext_0)->sv_0)[t_0] = v_0;
     (*(&kernelContext_0)->si_0)[t_0] = idx_0;
     threadgroup_barrier(mem_flags::mem_threadgroup);

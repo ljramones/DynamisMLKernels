@@ -64,6 +64,7 @@ sample_shuffle sample_shuffle.slang sample_shuffle
 sample_filter sample_filter.slang sample_filter
 sample_bounds sample_bounds.slang sample_bounds
 sample_merge sample_merge.slang sample_merge
+sample_gumbel sample_gumbel.slang sample_gumbel
 sample_final sample_final.slang sample_final
 attn_flash_64 attn_flash_64.slang attn_flash_64
 attn_flash_64_fast attn_flash_64_fast.slang attn_flash_64

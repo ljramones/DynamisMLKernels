@@ -86,12 +86,6 @@ struct SampleParams_0
     uint rows_0;
     uint vocab_0;
     uint ldl_0;
-    float invT_0;
-    uint topK_0;
-    float topP_0;
-    uint seedLo_0;
-    uint seedHi_0;
-    uint step_0;
     uint chunks_0;
     uint restricted_0;
     uint lists_0;

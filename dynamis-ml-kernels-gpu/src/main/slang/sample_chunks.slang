@@ -1,6 +1,7 @@
 // Sampler, stage 1 (1.10.0): one group of 1024 threads per chunk of 1024 logits (group (c, row)). It writes the
-// chunk's max, its first index and the sum of exp((l - max) / T) over the chunk (a fixed tree), and with top-k or top-p
-// the chunk as sorted runs of RUN (value descending, then index), for the merge rounds and stage 2 to combine.
+// chunk's max and its first index, and with top-k or top-p the chunk as sorted runs of RUN (value descending, then
+// index), for the merge rounds and stage 2 to combine. (Contract v2 removed the chunk's weight sum: draws over the whole
+// vocabulary are Gumbel-max, sample_gumbel.slang.)
 #include "sample_common.slang"
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<float> logits;
@@ -39,12 +40,8 @@ void sample_chunks(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     uint arg = gIdx;
     GroupMemoryBarrierWithGroupSync();
 
-    // the sum of the chunk's weights relative to its own max
-    sv[t] = valid && mx != dg_negative_infinity() && p.invT > 0.0f ? exp((v - mx) * p.invT) : 0.0f;
-    DG_GROUP_REDUCE(sv, t, THREADS, dg_op_add);
-    if (t == 0) info[row * p.chunks + c] = uint4(asuint(mx), arg, asuint(sv[0]), 0u);
+    if (t == 0) info[row * p.chunks + c] = uint4(asuint(mx), arg, 0u, 0u);
     if (p.restricted == 0) return;   // uniform
-    GroupMemoryBarrierWithGroupSync();
 
     // the chunk in sorted runs of RUN: the first stages of a bitonic sort (runs alternate direction), each run then
     // written descending: value descending, then index. Merge rounds combine the runs (sample_merge.slang); sorting

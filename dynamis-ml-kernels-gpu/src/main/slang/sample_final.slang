@@ -1,52 +1,30 @@
-// Sampler, stage 2 (1.10.0): one group of 1024 threads per row combines stage 1's chunks (sample_chunks.slang) into a
-// token. Sampler.reference computes the same with Math.exp.
+// Sampler, stage 2: one group of 1024 threads per row turns stage 1's chunks into the row's token. Contract v2 (C2.7):
+// Gumbel-max keyed on (seed, absolute position, token id), each row with its own draw (sample_common.slang).
+// Sampler.reference is the CPU twin, bit for bit.
 // - max: the chunks' maxima in a fixed tree (ties to the lower chunk, so the lowest index). Greedy stops here.
-// - without top-k and top-p: chunk g's weight w_g = s_g exp((m_g - max) / T), an exclusive scan over the chunks,
-//   u = rand * total; the chunk holding u, then within it the weights exp((l - max) / T) scanned, and the first whose
-//   running sum exceeds u's place in the chunk, (u - before) / w_g times the chunk's sum.
-// - with them: the k largest, merged from the lists the merge rounds left (sample_merge.slang, sample_tree.slang), their
-//   weights scanned, cut at top-p, and drawn as before. (Selecting them here instead, by a radix select whose group-memory atomics all hit
-//   the few bins the largest keys share, took 67 of this stage's 84 us at a vocabulary of 128256.)
+// - over the whole vocabulary: the chunks' largest keys (sample_gumbel.slang), ties to the lowest index.
+// - over the k largest: the candidates, merged from the lists the merge rounds left (sample_merge.slang,
+//   sample_tree.slang), sorted by logit then index; s_j = fl(l_j r); w_j = exp(fl(s_j - s_0)) (0 below -70); the
+//   total and the running sum left to right, the cut at the first j whose running sum reaches fl(p W); then the
+//   largest key fl(s_j + g) among positions 0..cut, ties to the lowest token id.
 #include "sample_common.slang"
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<float> logits;
-[[vk::binding(1, 0)]] RWStructuredBuffer<float> sortedV;
-[[vk::binding(2, 0)]] RWStructuredBuffer<uint> sortedI;
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint4> info;
-[[vk::binding(4, 0)]] RWStructuredBuffer<uint> tokens;
+[[vk::binding(0, 0)]] RWStructuredBuffer<float> sortedV;
+[[vk::binding(1, 0)]] RWStructuredBuffer<uint> sortedI;
+[[vk::binding(2, 0)]] RWStructuredBuffer<uint4> info;
+[[vk::binding(3, 0)]] RWStructuredBuffer<uint> tokens;
+[[vk::binding(4, 0)]] RWStructuredBuffer<uint4> draws;     // rows x 2
+[[vk::binding(5, 0)]] RWStructuredBuffer<uint2> best;      // rows x chunks, for MODE_GUMBEL rows
 [[vk::push_constant]] ConstantBuffer<SampleParams> p;
 
 static const uint SLOTS = THREADS;
 groupshared float sv[SLOTS];
 groupshared uint si[SLOTS];
 #include "sample_tree.slang"
-groupshared float gMax, gTotal, gU;
-groupshared uint gIdx, gFound, gLast, gPrefix, gCount;
+groupshared float gMax, gS0;
+groupshared uint gIdx, gLast;
 
 uint pow2Above(uint x) { uint s = 1; while (s < x) s *= 2; return s; }
-
-// The kit's Blelloch exclusive scan over the first `size` slots (a power of two): the same bits as over all 1024 with
-// zeros beyond, in fewer steps. Every thread calls it; it ends with a barrier.
-void scanF(uint t, uint size)
-{
-    for (uint d = 1; d < size; d *= 2)
-    {
-        GroupMemoryBarrierWithGroupSync();
-        uint i = (t + 1) * d * 2 - 1;
-        if (i < size) sv[i] = sv[i - d] + sv[i];
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (t == 0) sv[size - 1] = 0.0f;
-    for (uint d2 = size / 2; d2 > 0; d2 /= 2)
-    {
-        GroupMemoryBarrierWithGroupSync();
-        uint i = (t + 1) * d2 * 2 - 1;
-        if (i < size) { uint l = i - d2; let sum = sv[i] + sv[l]; sv[l] = sv[i]; sv[i] = sum; }
-    }
-    GroupMemoryBarrierWithGroupSync();
-}
-
-
 
 [shader("compute")]
 [numthreads(1024, 1, 1)]
@@ -54,7 +32,7 @@ void sample_final(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     uint row = group.x, t = local.x, G = p.chunks, n = p.vocab;
     uint4 ci = t < G ? info[row * G + t] : uint4(asuint(dg_negative_infinity()), NONE, 0u, 0u);
-    float mg = asfloat(ci.x), sg = asfloat(ci.z);
+    float mg = asfloat(ci.x);
 
     // the row's max over the chunks
     uint G2 = pow2Above(G);
@@ -69,83 +47,71 @@ void sample_final(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     GroupMemoryBarrierWithGroupSync();
     float mx = gMax;
     uint argmax = gIdx;
-    if (p.invT <= 0.0f || p.topK == 1 || mx == dg_negative_infinity())
+    uint4 d0 = draws[2 * row], d1 = draws[2 * row + 1];
+    if (d1.x == MODE_GREEDY || mx == dg_negative_infinity())
     {
         if (t == 0) tokens[row] = argmax;
         return;
     }
-    float rnd = rand01(p.seedLo, p.seedHi, row, p.step);
-    GroupMemoryBarrierWithGroupSync();
 
-    if (p.restricted == 0)
+    if (d1.x == MODE_GUMBEL)
     {
-        // the chunk holding the draw
-        float wg = t < G && sg > 0.0f ? sg * exp((mg - mx) * p.invT) : 0.0f;
-        sv[t] = wg;
-        scanF(t, G2);
-        float before_g = sv[t];
-        if (t == G2 - 1) gTotal = before_g + wg;
-        if (t == 0) { gFound = NONE; gLast = 0; }
+        // the largest of the chunks' keys, ties to the lowest index
+        uint2 b = t < G ? best[row * G + t] : uint2(asuint(dg_negative_infinity()), NONE);
         GroupMemoryBarrierWithGroupSync();
-        float u = rnd * gTotal;
-        if (wg > 0.0f) InterlockedMax(gLast, t);
-        if (wg > 0.0f && u >= before_g && u < before_g + wg) InterlockedMin(gFound, t);
+        sv[t] = asfloat(b.x); si[t] = b.y;
+        for (uint w = G2 / 2; w > 0; w /= 2)
+        {
+            GroupMemoryBarrierWithGroupSync();
+            if (t < w && before(sv[t + w], si[t + w], sv[t], si[t])) { sv[t] = sv[t + w]; si[t] = si[t + w]; }
+        }
         GroupMemoryBarrierWithGroupSync();
-        uint g = gFound == NONE ? gLast : gFound;
-        if (t == g) { gU = (u - before_g) / wg; }   // the draw's place in the chunk, in [0, 1)
-        GroupMemoryBarrierWithGroupSync();
-        float frac = gU;
-        GroupMemoryBarrierWithGroupSync();
-        // within the chunk: its weights against the row's max, in index order
-        uint j = g * CHUNK + t;
-        float e = j < n ? exp((sanitize(logits[row * p.ldl + j]) - mx) * p.invT) : 0.0f;
-        sv[t] = e;
-        DG_GROUP_SCAN_EXCLUSIVE(sv, t, THREADS, dg_op_add, 0.0f);
-        float ex = sv[t];
-        if (t == THREADS - 1) gTotal = ex + e;
-        if (t == 0) { gFound = NONE; gLast = 0; }
-        GroupMemoryBarrierWithGroupSync();
-        float target = frac * gTotal;
-        if (e > 0.0f) InterlockedMax(gLast, t);
-        if (e > 0.0f && ex + e > target && ex <= target) InterlockedMin(gFound, t);
-        GroupMemoryBarrierWithGroupSync();
-        if (t == 0) tokens[row] = g * CHUNK + (gFound == NONE ? gLast : gFound);
+        if (t == 0) tokens[row] = si[0];
         return;
     }
 
-    // the k largest, sorted: the row's last lists after the merge rounds (sample_merge.slang), merged here (a power of
-    // two of lists of c entries within 1024 slots)
-    uint k = p.topK == 0 ? min(n, THREADS) : min(p.topK, n);
-    uint K2 = pow2Above(k);
+    // the candidates, sorted: the row's last lists after the merge rounds (sample_merge.slang), merged here (a power of
+    // two of lists of c entries within 1024 slots). They hold the largest p.head; this row uses its own first k.
+    uint k = min(p.head, n);
     uint c = min(k, p.stride), P = pow2Above(p.lists), slots = P * c;
+    GroupMemoryBarrierWithGroupSync();
     LOAD_LISTS(sortedV, sortedI, row, p.lists, 0u, p.lists, p.stride, c, slots, t)
     mergeTree(t, c, slots);
     float cv = t < k ? sv[t] : dg_negative_infinity(); uint cix = t < k ? si[t] : NONE;
     GroupMemoryBarrierWithGroupSync();
-    sv[t] = cv; si[t] = cix;
-    GroupMemoryBarrierWithGroupSync();
 
-    // their weights in order, an inclusive scan, the top-p cut, and the draw
-    uint myIndex = si[t];
-    float wgt = t < k ? exp((sv[t] - mx) * p.invT) : 0.0f;
+    uint kr = d1.y == 0 ? min(n, THREADS) : min(d1.y, n);
+    float r = asfloat(d0.w), topP = asfloat(d1.z);
+    float sj = cv * r;
+    if (t == 0) gS0 = sj;
     GroupMemoryBarrierWithGroupSync();
-    sv[t] = wgt;
-    scanF(t, K2);
-    float incl = sv[t] + wgt;
-    if (t == K2 - 1) gTotal = incl;
-    if (t == 0) gFound = NONE;
+    sv[t] = t < kr ? drawWeight(sj - gS0) : 0.0f;
     GroupMemoryBarrierWithGroupSync();
-    float cut = p.topP * gTotal;
-    if (p.topP < 1.0f && t < k && incl >= cut && (t == 0 || sv[t] < cut)) gFound = t;
+    if (t == 0)
+    {
+        // the total and the running sum, left to right in sorted order
+        uint cut = kr - 1;
+        if (topP < 1.0f)
+        {
+            float total = 0.0f;
+            for (uint j = 0; j < kr; j++) total = total + sv[j];
+            float target = topP * total, run = 0.0f;
+            for (uint j = 0; j < kr; j++) { run = run + sv[j]; if (run >= target) { cut = j; break; } }
+        }
+        gLast = cut;
+    }
     GroupMemoryBarrierWithGroupSync();
-    uint last = gFound == NONE ? k - 1 : gFound;
+    uint last = gLast;
+    bool inside = t <= last;
+    float key = inside ? sj + gumbel(d0.x, d0.y, d0.z, cix) : dg_negative_infinity();
     GroupMemoryBarrierWithGroupSync();
-    if (t == last) gU = rnd * incl;
-    if (t == 0) gFound = NONE;
+    sv[t] = key; si[t] = inside ? cix : NONE;
+    // the largest key, ties to the lowest token id
+    for (uint w = THREADS / 2; w > 0; w /= 2)
+    {
+        GroupMemoryBarrierWithGroupSync();
+        if (t < w && before(sv[t + w], si[t + w], sv[t], si[t])) { sv[t] = sv[t + w]; si[t] = si[t + w]; }
+    }
     GroupMemoryBarrierWithGroupSync();
-    float u = gU;
-    if (t <= last && incl > u && (t == 0 || sv[t] <= u)) InterlockedMin(gFound, t);
-    GroupMemoryBarrierWithGroupSync();
-    uint pick = gFound == NONE ? last : gFound;
-    if (t == pick) tokens[row] = myIndex;
+    if (t == 0) tokens[row] = si[0];
 }

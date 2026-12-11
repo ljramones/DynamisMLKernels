@@ -8,6 +8,7 @@ import org.junit.jupiter.api.*;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.SplittableRandom;
@@ -291,9 +292,20 @@ abstract class InferenceConformance {
 
     // --- sampling --------------------------------------------------------------------------------------------------
 
-    int[] sample(Sampler sampler, float[] logits, Sampler.Shape s, Sampler.Settings st, int step) {
+    /** Row r draws the token at position {@code first + r}. */
+    static List<Sampler.Draw> draws(Sampler.Settings st, int rows, int first) {
+        var out = new java.util.ArrayList<Sampler.Draw>();
+        for (int r = 0; r < rows; r++) out.add(new Sampler.Draw(st, first + r));
+        return out;
+    }
+
+    int[] sample(Sampler sampler, float[] logits, Sampler.Shape s, Sampler.Settings st, int first) {
+        return sample(sampler, logits, s, draws(st, s.rows(), first));
+    }
+
+    int[] sample(Sampler sampler, float[] logits, Sampler.Shape s, List<Sampler.Draw> d) {
         try (var gl = buffer(4L * logits.length); var gt = buffer(4L * s.rows())) {
-            byte[] got = run(e -> { e.upload(gl, encode(logits, Precision.FP32)); sampler.encode(e, gl, gt, s, st, step); return e.download(gt); });
+            byte[] got = run(e -> { e.upload(gl, encode(logits, Precision.FP32)); sampler.encode(e, gl, gt, s, d); return e.download(gt); });
             var b = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN);
             int[] out = new int[s.rows()];
             for (int i = 0; i < out.length; i++) out[i] = b.getInt(4 * i);
@@ -301,7 +313,7 @@ abstract class InferenceConformance {
         }
     }
 
-    /** Greedy is exact; each mode agrees with the reference (but at boundaries, rarely) and repeats for the same seed. */
+    /** Every mode equals the CPU twin bit for bit (C2.7) and repeats for the same seed and positions. */
     @Test void samplingMatchesTheReference() {
         var r = new SplittableRandom(4);
         try (var sampler = Sampler.create(device)) {
@@ -323,9 +335,9 @@ abstract class InferenceConformance {
                     int mismatches = 0, draws = 0;
                     for (int step = 0; step < 12; step++) {
                         int[] got = sample(sampler, logits, s, st, step);
-                        assertArrayEquals(got, sample(sampler, logits, s, st, step), "the same seed and step give the same tokens");
+                        assertArrayEquals(got, sample(sampler, logits, s, st, step), "the same seed and positions give the same tokens");
                         for (int row = 0; row < rows; row++) {
-                            int expect = Sampler.reference(logits, row * vocab, vocab, st, row, step);
+                            int expect = Sampler.reference(logits, row * vocab, vocab, new Sampler.Draw(st, step + row));
                             draws++;
                             if (got[row] != expect) mismatches++;
                             assertTrue(got[row] >= 0 && got[row] < vocab);
@@ -358,7 +370,7 @@ abstract class InferenceConformance {
         try (var sampler = Sampler.create(fallback)) {
             for (var st : List.of(Sampler.Settings.greedy(), new Sampler.Settings(0.8f, 40, 0.95f, 1),
                     new Sampler.Settings(0.8f, 1024, 0.95f, 1))) {
-                assertEquals(Sampler.reference(logits, 0, vocab, st, 0, 1),
+                assertEquals(Sampler.reference(logits, 0, vocab, new Sampler.Draw(st, 1)),
                         sample(sampler, logits, Sampler.Shape.of(1, vocab), st, 1)[0]);
             }
         }
@@ -381,7 +393,7 @@ abstract class InferenceConformance {
                 for (int step = 0; step < 4; step++) {
                     var tokens = sample(sampler, data, shape, st, step);
                     for (int row = 0; row < rows; row++) {
-                        assertEquals(Sampler.reference(data, row * shape.ldl(), vocab, st, row, step), tokens[row],
+                        assertEquals(Sampler.reference(data, row * shape.ldl(), vocab, new Sampler.Draw(st, step + row)), tokens[row],
                                 "top-k " + k + " row " + row + " step " + step);
                     }
                 }
@@ -401,7 +413,7 @@ abstract class InferenceConformance {
             try (var gl = buffer(4L * rows.length); var gt = buffer(4L * steps)) {
                 byte[] got = run(e -> {
                     e.upload(gl, encode(rows, Precision.FP32));
-                    sampler.encode(e, gl, gt, Sampler.Shape.of(steps, logits.length), st, 0);
+                    sampler.encode(e, gl, gt, Sampler.Shape.of(steps, logits.length), draws(st, steps, 0));
                     return e.download(gt);
                 });
                 var b = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN);
@@ -412,6 +424,88 @@ abstract class InferenceConformance {
             for (int j = 0; j < logits.length; j++) {
                 double pj = Math.exp(logits[j]) / z, sd = Math.sqrt(steps * pj * (1 - pj));
                 assertTrue(Math.abs(counts[j] - steps * pj) <= 5 * sd + 1, "token " + j + ": " + counts[j] + " draws, expected " + steps * pj);
+            }
+        }
+    }
+
+    /** W4 (C2.7): 10,000 seeded draws per mode equal the CPU twin, each row of a dispatch at its own position. */
+    @Test void tenThousandDrawsPerModeEqualTheTwin() {
+        int vocab = 4096, rows = 1000;
+        var r = new SplittableRandom(2027);
+        float[] logits = values(rows * vocab, r, 4, Precision.FP32);
+        var modes = new Sampler.Settings[] {Sampler.Settings.greedy(), new Sampler.Settings(0.8f, 0, 1f, 0x5EED_0001L),
+                new Sampler.Settings(1f, 40, 1f, -7L), new Sampler.Settings(0.7f, 0, 0.9f, 1L << 40),
+                new Sampler.Settings(1.2f, 50, 0.95f, 11L)};
+        try (var sampler = Sampler.create(device)) {
+            for (var st : modes) {
+                int draws = 0;
+                for (int batch = 0; batch < 10; batch++) {
+                    int first = batch * 7919;   // positions far apart, as in long contexts
+                    int[] got = sample(sampler, logits, Sampler.Shape.of(rows, vocab), st, first);
+                    for (int row = 0; row < rows; row++, draws++) {
+                        assertEquals(Sampler.reference(logits, row * vocab, vocab, new Sampler.Draw(st, first + row)), got[row],
+                                st + " row " + row + " position " + (first + row));
+                    }
+                }
+                assertEquals(10_000, draws);
+            }
+        }
+    }
+
+    /**
+     * W4 (C2.7): a row's token doesn't depend on the dispatch around it. The same rows drawn alone, together with rows
+     * of every other mode (so the candidate lists hold up to 1024 and take the unfiltered path), and in reverse order
+     * give the same tokens; so does the cutoff, which decides them. A coupled drafter's row, the same logits and draw in
+     * another dispatch, is the solo case.
+     */
+    @Test void rowsDrawTheSameTokenAloneBatchedAndReordered() {
+        int vocab = 128256;
+        var r = new SplittableRandom(77);
+        var settings = List.of(Sampler.Settings.greedy(), new Sampler.Settings(0.8f, 0, 1f, 3), new Sampler.Settings(1f, 40, 0.95f, 5),
+                new Sampler.Settings(0.7f, 0, 0.9f, 9), new Sampler.Settings(1f, 1024, 1f, 13), new Sampler.Settings(0.9f, 7, 0.5f, 21));
+        int rows = settings.size();
+        float[] logits = values(rows * vocab, r, 6, Precision.FP32);
+        var mixed = new java.util.ArrayList<Sampler.Draw>();
+        for (int i = 0; i < rows; i++) mixed.add(new Sampler.Draw(settings.get(i), 4096 + 31 * i));
+        try (var sampler = Sampler.create(device)) {
+            int[] batched = sample(sampler, logits, Sampler.Shape.of(rows, vocab), mixed);
+            float[] reversed = new float[logits.length];
+            var reversedDraws = new java.util.ArrayList<Sampler.Draw>();
+            for (int i = 0; i < rows; i++) {
+                System.arraycopy(logits, (rows - 1 - i) * vocab, reversed, i * vocab, vocab);
+                reversedDraws.add(mixed.get(rows - 1 - i));
+            }
+            int[] backwards = sample(sampler, reversed, Sampler.Shape.of(rows, vocab), reversedDraws);
+            for (int i = 0; i < rows; i++) {
+                float[] one = Arrays.copyOfRange(logits, i * vocab, (i + 1) * vocab);
+                int alone = sample(sampler, one, Sampler.Shape.of(1, vocab), List.of(mixed.get(i)))[0];
+                int expect = Sampler.reference(logits, i * vocab, vocab, mixed.get(i));
+                assertEquals(expect, alone, "alone: " + mixed.get(i));
+                assertEquals(expect, batched[i], "batched: " + mixed.get(i));
+                assertEquals(expect, backwards[rows - 1 - i], "reordered: " + mixed.get(i));
+            }
+        }
+    }
+
+    /** W4: the host cost of recording one token's draw, at most 0.2 ms (median of 200, after warm-up). */
+    @Test void recordingADrawCostsTheHostLittle() {
+        int vocab = 128256;
+        try (var sampler = Sampler.create(device); var gl = buffer(4L * vocab); var gt = buffer(4)) {
+            for (var st : List.of(new Sampler.Settings(0.8f, 40, 0.95f, 1), new Sampler.Settings(0.8f, 0, 1f, 1))) {
+                long[] ns = new long[200];
+                for (int round = 0; round < 2; round++) {
+                    try (var e = device.encoder()) {
+                        for (int i = 0; i < ns.length; i++) {
+                            long t0 = System.nanoTime();
+                            sampler.encode(e, gl, gt, Sampler.Shape.of(1, vocab), st, i);
+                            ns[i] = System.nanoTime() - t0;
+                        }
+                    }
+                }
+                Arrays.sort(ns);
+                double ms = ns[ns.length / 2] / 1e6;
+                System.out.printf("sampler host cost %s %s: %.3f ms per draw (median)%n", device.adapter().name(), st, ms);
+                assertTrue(ms <= 0.2, "host cost per draw " + ms + " ms");
             }
         }
     }
