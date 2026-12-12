@@ -86,6 +86,39 @@ abstract class AttentionConformance {
         }
     }
 
+    /**
+     * Fast exact mode (contract v2 C2.8): in reproducible mode the flash and combine kernels equal
+     * AttentionF16.reproducibleReference bit for bit at the engine's prompt shapes (head dimension 128, 32 query heads
+     * on 8 KV heads, causal): 17, 48 and 49 rows over a prefix, a 256-row block, and 17 rows over 8K keys, which splits
+     * the keys and runs the combine. Q and K spread to 8, so score gaps pass the exp floor at -70. On every backend this
+     * suite runs on: the cross-device identity fast exact promises.
+     */
+    @Test void fastExactPromptAttentionEqualsItsTwin() {
+        var exact = new org.dynamisengine.gpu.api.compute.kit.KitOptions(true, false);
+        var r = new SplittableRandom(2028);
+        for (int[] c : new int[][] {{17, 300}, {48, 300}, {49, 64}, {256, 512}, {17, 8192}}) {
+            var s = Shape.of(32, c[0], c[0] + c[1], 128).withKvHeads(8).asCausal();
+            short[] q = halves(s.qBytes() / 2, 8, r), k = halves(s.kBytes() / 2, 8, r), v = halves(s.vBytes() / 2, 1, r);
+            byte[] got = exact.call(() -> {
+                try (var a = AttentionF16.create(device, Precision.FP16); var gq = buffer(s.qBytes()); var gk = buffer(s.kBytes());
+                     var gv = buffer(s.vBytes()); var go = buffer(s.oBytes(Precision.FP16)); var e = device.encoder()) {
+                    assertEquals("flash", a.fusedKernel(s));
+                    e.upload(gq, bytes(q)).upload(gk, bytes(k)).upload(gv, bytes(v));
+                    a.encode(e, gq, gk, gv, go, s);
+                    var read = e.download(go);
+                    try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                    return read.bytes();
+                }
+            });
+            short[] expect = AttentionF16.reproducibleReference(q, k, v, s);
+            var data = ByteBuffer.wrap(got).order(ByteOrder.nativeOrder()).asShortBuffer();
+            int differ = 0, first = -1;
+            for (int i = 0; i < expect.length; i++) if (data.get(i) != expect[i]) { differ++; if (first < 0) first = i; }
+            assertEquals(0, differ, s + ": elements differing from the twin, first at " + first);
+            if (c[1] == 8192) assertTrue(AttentionF16.split(s, false)[0] > 1, "the long shape splits the keys");
+        }
+    }
+
     @Test void reproducibleRoutesAreFixedWhenAttentionIsCreated() {
         var exact = new org.dynamisengine.gpu.api.compute.kit.KitOptions(true, false);
         var ordinary = new org.dynamisengine.gpu.api.compute.kit.KitOptions(false, false);

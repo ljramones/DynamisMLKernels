@@ -84,7 +84,25 @@ public final class Norms implements AutoCloseable {
         Checks.notNull(device, "device");
         var types = input == Precision.FP16 || output == Precision.FP16 ? Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16) : Set.of(GpuCapabilities.FP32);
         var accesses = List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ_WRITE);
-        return new Norms(device, device.pipeline(GemmF16.KERNELS.pipeline(kernel(input, output), accesses, types, Set.of())), input, output);
+        // fast exact (contract v2 C2.8): reproducible mode compiles the fixed mean and fixedRsqrt
+        Map<String, Object> constants = org.dynamisengine.gpu.api.compute.kit.KitOptions.current().reproducible() ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of();
+        return new Norms(device, device.pipeline(GemmF16.KERNELS.pipeline(kernel(input, output), accesses, types, Set.of(), constants)), input, output);
+    }
+
+    /**
+     * Fast exact mode's reciprocal square root, as norm_body.slang computes it in reproducible mode (contract v2 C2.8):
+     * the classic estimate, then three Newton steps {@code y = y fma(-x/2, fl(y y), 1.5)}, each operation rounded as
+     * written. Subnormal x is scaled by 2^24 (the result by 2^12). 0 gives +inf, +inf gives 0, negative or NaN gives NaN.
+     */
+    public static float fixedRsqrt(float x) {
+        if (!(x > 0f)) return x == 0f ? Float.POSITIVE_INFINITY : Float.NaN;
+        if (x == Float.POSITIVE_INFINITY) return 0f;
+        float scale = 1f;
+        if (x < Float.MIN_NORMAL) { x = x * 16777216f; scale = 4096f; }
+        float y = Float.intBitsToFloat(0x5F375A86 - (Float.floatToRawIntBits(x) >>> 1));
+        float hx = 0.5f * x;
+        for (int i = 0; i < 3; i++) y = y * Math.fma(-hx, y * y, 1.5f);
+        return y * scale;
     }
 
     public Precision input() { return input; }
@@ -113,7 +131,7 @@ public final class Norms implements AutoCloseable {
         var grid = Grid.linear(device.capabilities(), s.rows());
         byte[] params = layout.block().u32("rows", s.rows()).u32("n", s.n()).u32("ldx", s.ldx()).u32("ldr", s.ldr()).u32("ldh", s.ldh())
                 .u32("ldy", s.ldy()).f32("eps", s.eps()).bool("layer", kind == Kind.LAYER).bool("residual", residual != null)
-                .bool("bias", bias != null).u32("gridX", grid.gridX()).bool("inPlace", inPlace).bytes();
+                .bool("bias", bias != null).u32("gridX", grid.gridX()).bool("inPlace", inPlace).f32("invN", 1f / s.n()).bytes();
         if (h == null && scratch == null) scratch = device.allocate(new BufferDescriptor(4, java.util.EnumSet.of(BufferUsage.STORAGE), Placement.PRIVATE));
         return encoder.dispatch(pipeline, Map.of(0, inPlace ? none : x, 1, residual == null ? none : residual, 2, h == null ? scratch : h, 3, weight,
                 4, bias == null ? none : bias, 5, y), params, grid.groups(), kind == Kind.RMS ? "norm.rms" : "norm.layer");

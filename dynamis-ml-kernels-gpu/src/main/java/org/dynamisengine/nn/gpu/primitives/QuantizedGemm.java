@@ -136,7 +136,7 @@ public final class QuantizedGemm implements AutoCloseable {
      * On M4 Max, selected short batches of two or four Q6_K products can use SKINNY where AUTO previously chose
      * TILED. Their different fixed summation orders can change the output's low bits. Forcing either algorithm pins
      * its order.
-     * Reproducible mode selects TILED.
+     * Reproducible mode (fast exact, contract v2 C2.8) selects C2.1 SKINNY for at most 16 rows and TILED above.
      */
     public static QuantizedGemm create(GpuDevice device, Input input, Precision output) {
         return compile(device, List.of(Algorithm.SKINNY, Algorithm.TILED), false, input, output);
@@ -184,6 +184,7 @@ public final class QuantizedGemm implements AutoCloseable {
         var p = pipelines.get(key);
         if (p == null) {
             Map<String, Object> constants = new java.util.HashMap<>(Map.of("QFORMAT", w.format().ordinal(), "QBLOCK", w.block()));
+            if (reproducible) constants.put("REPRODUCIBLE_MATH", 1);   // the mode at creation, not at this lazy compile
             if (algorithm == Algorithm.SKINNY) { constants.put("QROWS", rows); constants.put("QTPC", threads); }
             p = device.pipeline(GemmF16.KERNELS.pipeline(kernel(algorithm, input, output), ACCESSES, types(input, output),
                     algorithm == Algorithm.SKINNY && threads == 32 ? Set.of(GpuCapabilities.SUBGROUP_SHUFFLE) : Set.of(), constants));
@@ -203,15 +204,17 @@ public final class QuantizedGemm implements AutoCloseable {
      */
     public Algorithm algorithm(Shape s) {
         if (!dispatch) return algorithms.getFirst();
-        return s.m() <= SKINNY_MAX_M && !reproducible ? Algorithm.SKINNY : Algorithm.TILED;
+        // contract v2: C2.1 SKINNY for at most 16 rows, in reproducible mode too (fast exact, C2.8), else TILED
+        return s.m() <= SKINNY_MAX_M ? Algorithm.SKINNY : Algorithm.TILED;
     }
 
     /** The algorithm {@link #encode} runs for {@code s} and the weights {@code w}. @since 1.15.0 */
     public Algorithm algorithm(Shape s, QuantizedMatrix w) {
         Checks.notNull(w, "weights");
         if (!dispatch) return algorithms.getFirst();
-        return !reproducible && s.m() <= skinnyMaxM(w.format(), s)
-                ? Algorithm.SKINNY : Algorithm.TILED;
+        // fast exact (C2.8): reproducible mode runs C2.1 SKINNY for every pass of at most 16 rows, TILED above
+        if (reproducible) return s.m() <= SKINNY_MAX_M ? Algorithm.SKINNY : Algorithm.TILED;
+        return s.m() <= skinnyMaxM(w.format(), s) ? Algorithm.SKINNY : Algorithm.TILED;
     }
 
     /** The ordinary AUTO row cutoff for this device and precision pair. */
@@ -361,6 +364,8 @@ public final class QuantizedGemm implements AutoCloseable {
             GpuBuffer upPacked, QuantizedMatrix gate, GpuBuffer gatePacked, GpuBuffer output) {
         if (!supportsFusedQ4kUpGate())
             throw new ComputeException(ComputeException.Code.UNSUPPORTED, "fused Q4_K up/gate requires an opted-in profile and compatible FP16 SKINNY pipeline");
+        // its SiLU is the device's exp: fast exact mode runs the separate projections with the fixed epilogue
+        if (reproducible) throw new ComputeException(ComputeException.Code.UNSUPPORTED, "fused Q4_K up/gate is not fixed-order (reproducible mode)");
         if (!FUSED_FFN_WEIGHTS.equals(up) || !FUSED_FFN_WEIGHTS.equals(gate))
             throw new IllegalArgumentException("both FFN weights must be Q4_K, 14336 rows by 4096 columns");
         Checks.range(input, 0, up.cols(), this.input.bytes(), "input");

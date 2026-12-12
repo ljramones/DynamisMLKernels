@@ -859,6 +859,20 @@ On an Apple M4 Max (native Metal), by GPU time (`-Dgemm.benchmark=true`).
     - 4096 scores per group: 550 us, since fewer groups fit a core;
     - one reduction tree for all rows: 87 against 57 us at 4096 keys.
 
+### Fast exact mode (contract v2 C2.8, reproducible mode)
+
+Created under `KitOptions` with `reproducible` set (for example `new KitOptions(true, false).call(() -> ...)`), the inference kernels give the same bits on every device:
+- **`QuantizedGemm`:** C2.1 SKINNY for every pass of at most 16 rows (including the device's packed single-row kernels, which compute the same order), and TILED above.
+- **GEMM epilogues:** SiLU is `r * sigmoid(r)` and GELU's tanh is the kit's, both software (`ReproducibleMath`). The fused Q4_K up/gate kernel reports UNSUPPORTED, and callers run the separate projections.
+- **`Norms`:** the mean is the sum times the host's fl(1/n), and the reciprocal square root is `Norms.fixedRsqrt`: the classic estimate, then three Newton steps with fma, within 2 ulp.
+- **`AttentionF16`'s prompt attention (the portable flash and combine kernels):**
+  - **Fixed order:** scores are fma over the head dimension in order, and the online softmax runs over blocks of a fixed size (32 keys at head dimension 128). Its exp is the kit's, with C2.4's floor of 0 below −70, because the software exp turns subnormal below about −87 and devices may flush subnormals.
+  - **Fixed reductions:** l and the accumulators are summed in key order. Split ranges depend only on the shape (`TARGET_GROUPS` is fixed), and the combine uses fixed trees.
+  - **Normalization:** O = acc · fl(1/l), using the reciprocal checked correctly rounded on [1, 131072] on every backend.
+  - **Twin:** `AttentionF16.reproducibleReference`.
+- **Already fixed-order:** `DecodeAttention` (C2.4), `Rope` (its standard table uses `StrictMath`) and `Sampler` (C2.7).
+- **Verified:** `QuantizedConformance.fastExactRunsSkinnyToSixteenRowsWithAFixedEpilogue`, `InferenceConformance.fastExactRmsNormEqualsItsTwin` and `AttentionConformance.fastExactPromptAttentionEqualsItsTwin` check every element against the CPU twins on each backend CI runs. The attention test covers the engine's prompt shapes: 17–256 rows, 32 query heads on 8 KV heads, and split keys at 8K.
+
 ### Kernels the shader-validation job doesn't run (2026-12-11)
 
 Metal shader validation about doubles a kernel's threadgroup memory. A kernel over half the device's 32,768-byte limit can't be created under validation, and `KernelVariants.staging(fast, compact)` runs the compact kernel in its place. The Metal `validation` job therefore runs the compact counterparts of the 14 staged (`_fast`) kernels below. The `fidelity` job runs them, with staging forced, through the same conformance tests.

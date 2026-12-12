@@ -50,9 +50,9 @@ public final class Rope implements AutoCloseable {
             float[] t = new float[positions * rotaryDim];
             for (int p = 0; p < positions; p++) {
                 for (int i = 0; i < rotaryDim / 2; i++) {
-                    double angle = p / scale * Math.pow(theta, -2.0 * i / rotaryDim);
-                    t[2 * (p * rotaryDim / 2 + i)] = (float) Math.cos(angle);
-                    t[2 * (p * rotaryDim / 2 + i) + 1] = (float) Math.sin(angle);
+                    double angle = p / scale * StrictMath.pow(theta, -2.0 * i / rotaryDim);
+                    t[2 * (p * rotaryDim / 2 + i)] = (float) StrictMath.cos(angle);
+                    t[2 * (p * rotaryDim / 2 + i) + 1] = (float) StrictMath.sin(angle);
                 }
             }
             return new Table(positions, rotaryDim, t);

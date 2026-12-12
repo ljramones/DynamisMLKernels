@@ -221,6 +221,31 @@ abstract class QuantizedConformance {
         });
     }
 
+    /**
+     * Fast exact mode (contract v2 C2.8, reproducible mode): C2.1 SKINNY for every pass of at most 16 rows and TILED above,
+     * with the SiLU epilogue in software, each bit for bit with QuantizedGemm.reference at the 8B decode reduction lengths
+     * (k = 4096 and 14336), on every backend this suite runs on. That is the cross-device identity fast exact promises.
+     */
+    @Test void fastExactRunsSkinnyToSixteenRowsWithAFixedEpilogue() {
+        new org.dynamisengine.gpu.api.compute.kit.KitOptions(true, false).run(() -> {
+            try (var g = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16)) {
+                record Case(Format format, int rows, int cols, GemmF16.Epilogue epilogue) {}
+                for (var c : List.of(
+                        new Case(Format.Q4K, 4096, 4096, GemmF16.Epilogue.NONE),
+                        new Case(Format.Q4K, 1024, 4096, GemmF16.Epilogue.NONE.withActivation(GemmF16.Epilogue.Activation.SILU)),
+                        new Case(Format.Q6K, 512, 14336, GemmF16.Epilogue.NONE.withResidual()))) {
+                    var w = new QuantizedMatrix(c.format(), 256, c.rows(), c.cols());
+                    for (int m : new int[] {1, 4, 16, 17}) {
+                        var s = GemmF16.Shape.ofTransposedB(m, c.rows(), c.cols(), 1, 0);
+                        assertEquals(m <= 16 ? QuantizedGemm.Algorithm.SKINNY : QuantizedGemm.Algorithm.TILED, g.algorithm(s, w),
+                                "fast exact routing at m = " + m);
+                        checkQuantized(g, w, s, c.epilogue(), 9000L + m);
+                    }
+                }
+            }
+        });
+    }
+
     /** Runs {@code g} on {@code s} and checks every element of C against QuantizedGemm.reference, bit for bit. */
     void checkQuantized(QuantizedGemm g, QuantizedMatrix w, GemmF16.Shape s, GemmF16.Epilogue ep, long seed) {
         var r = new SplittableRandom(seed);
@@ -435,7 +460,8 @@ abstract class QuantizedConformance {
                     });
                     reproducible.run(() -> assertEquals(expected, gemm.algorithm(shape, w)));
                     try (var exact = reproducible.call(() -> QuantizedGemm.create(device, input, output))) {
-                        ordinary.run(() -> assertEquals(tiled, exact.algorithm(shape, w)));
+                        // fast exact (contract v2 C2.8): reproducible mode runs C2.1 SKINNY up to 16 rows, TILED above
+                        ordinary.run(() -> assertEquals(shape.m() <= QuantizedGemm.SKINNY_MAX_M ? skinny : tiled, exact.algorithm(shape, w)));
                     }
                 }
             }

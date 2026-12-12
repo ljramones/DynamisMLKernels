@@ -442,6 +442,8 @@ public final class GemmF16 implements AutoCloseable {
     private PipelineSet placeholders;
     /** The grouped kernel, compiled on first use. */
     private GpuComputePipeline grouped;
+    /** The epilogue constants of the mode this instance was created in (grouped compiles lazily). */
+    private final java.util.Map<String, Object> groupedConstants = epilogueConstants();
     private ParameterLayout groupedLayout;
 
     private GemmF16(GpuDevice device, Map<Algorithm, GpuComputePipeline> pipelines, GpuComputePipeline skinnyVector,
@@ -484,7 +486,7 @@ public final class GemmF16 implements AutoCloseable {
         var descriptors = new java.util.ArrayList<PipelineDescriptor>();
         for (var a : algorithms) descriptors.add(descriptor(device, a, input, output));
         boolean skinny = algorithms.contains(Algorithm.SKINNY);
-        if (skinny) descriptors.add(KERNELS.pipeline(kernel("gemm_skinny_v", input, output), ACCESSES, types(input, output), Set.of()));
+        if (skinny) descriptors.add(KERNELS.pipeline(kernel("gemm_skinny_v", input, output), ACCESSES, types(input, output), Set.of(), epilogueConstants()));
         var set = PipelineSet.compile(device, descriptors);
         var pipelines = new java.util.EnumMap<Algorithm, GpuComputePipeline>(Algorithm.class);
         for (int i = 0; i < algorithms.size(); i++) pipelines.put(algorithms.get(i), set.get(i));
@@ -524,9 +526,9 @@ public final class GemmF16 implements AutoCloseable {
         var types = types(input, output);
         var accesses = ACCESSES;
         PipelineDescriptor descriptor = switch (algorithm) {
-            case TILED -> KERNELS.pipeline(kernel("gemm", input, output), accesses, types, Set.of());
-            case SKINNY -> KERNELS.pipeline(kernel("gemm_skinny", input, output), accesses, types, Set.of());
-            case SMALL -> KERNELS.pipeline(kernel("gemm_small", input, output), accesses, types, Set.of());
+            case TILED -> KERNELS.pipeline(kernel("gemm", input, output), accesses, types, Set.of(), epilogueConstants());
+            case SKINNY -> KERNELS.pipeline(kernel("gemm_skinny", input, output), accesses, types, Set.of(), epilogueConstants());
+            case SMALL -> KERNELS.pipeline(kernel("gemm_small", input, output), accesses, types, Set.of(), epilogueConstants());
             case SIMDGROUP_MATRIX -> {
                 if (device.adapter().backend() != Backend.METAL)
                     throw new ComputeException(ComputeException.Code.UNSUPPORTED, "SIMD-group matrix GEMM needs native Metal");
@@ -728,7 +730,7 @@ public final class GemmF16 implements AutoCloseable {
             String kernel = kernel("gemm_grouped", input, output);
             var accesses = new java.util.ArrayList<>(ACCESSES);
             accesses.add(Access.READ); accesses.add(Access.READ_WRITE);
-            grouped = device.pipeline(KERNELS.pipeline(kernel, accesses, types(input, output), Set.of()));
+            grouped = device.pipeline(KERNELS.pipeline(kernel, accesses, types(input, output), Set.of(), groupedConstants));
             groupedLayout = ParameterLayout.of(KERNELS, kernel);
         }
         byte[] params = groupedLayout.block().u32("m", g.maxM()).u32("n", g.maxN()).u32("k", 0).u32("lda", 0).u32("ldb", 0).u32("ldc", 0)
@@ -800,7 +802,15 @@ public final class GemmF16 implements AutoCloseable {
 
     static final float GELU_SCALE = 0.7978845608f, GELU_CUBIC = 0.044715f;
 
-    /** The epilogue in FP32, as gemm_common.slang writes it (GELU and SiLU with Math.exp, correctly rounded or nearly). */
+    /** The epilogue kernels' constants: in reproducible mode (fast exact, C2.8) the software GELU and SiLU. */
+    static java.util.Map<String, Object> epilogueConstants() {
+        return KitOptions.current().reproducible() ? java.util.Map.of("REPRODUCIBLE_MATH", 1) : java.util.Map.of();
+    }
+
+    /**
+     * The epilogue in FP32, as gemm_common.slang writes it: GELU and SiLU with Math.exp (correctly rounded or nearly), or
+     * in reproducible mode (fast exact, C2.8) with the kit's software tanh and sigmoid, bit for bit with every device.
+     */
     static float epilogue(float r, int i, int j, int idx, Epilogue e, Operand bias, Operand gate, Operand residual) {
         if (e.bias() == Epilogue.Bias.COLUMN) r = r + bias.at(j);
         else if (e.bias() == Epilogue.Bias.ROW) r = r + bias.at(i);
@@ -808,10 +818,12 @@ public final class GemmF16 implements AutoCloseable {
             case RELU -> r = Math.max(r, 0f);
             case GELU -> {
                 float u = GELU_SCALE * (r + GELU_CUBIC * r * r * r);
-                float t = 1f - 2f / ((float) Math.exp(2f * u) + 1f);
+                float t = KitOptions.current().reproducible() ? org.dynamisengine.vectrix.core.ReproducibleMath.tanh(u)
+                        : 1f - 2f / ((float) Math.exp(2f * u) + 1f);
                 r = 0.5f * r * (1f + t);
             }
-            case SILU -> r = r / (1f + (float) Math.exp(-r));
+            case SILU -> r = KitOptions.current().reproducible() ? r * org.dynamisengine.vectrix.core.ReproducibleMath.sigmoid(r)
+                    : r / (1f + (float) Math.exp(-r));
             case NONE -> { }
         }
         if (e.gated()) r = r * gate.at(idx);
