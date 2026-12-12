@@ -1,7 +1,8 @@
 // The quantized skinny GEMM (1.9.0), the decode step with quantized weights: C = epilogue(alpha A W^T + beta C), A
 // (m x k, m <= 16) FP16 or BF16 activations, W a packed QuantizedMatrix (n x k). Built per input and output type by
 // gemm_q_skinny[_bf16][_h].slang; specialized per format, block size and rows (QROWS: 1, 4 or 16, the most rows of A
-// it computes, so a decode step holds one row of accumulators, not sixteen).
+// a group computes, so a decode step holds one row of accumulators, not sixteen). Row groups (Phase 2a, rows per weight
+// load R): group y takes rows [y * QROWS, y * QROWS + QROWS) of A; each row's sum is unchanged (thread mapping only).
 //
 // The order is fixed (contract v2 C2.1; QuantizedGemm.reference with SKINNY): the units of a row of W (blocks; 32
 // elements of a K format) go to 16 accumulators (unit u to accumulator u % 16); each accumulator takes its units in
@@ -15,15 +16,45 @@
 // - QTPC = 16 (elsewhere): thread t holds accumulator t.
 #include "gemm_q_common.slang"
 
+// Phase 2a SKINNY variants (prototype, overnight 2026-12-11): thread mapping only, each row's C2.1 sum unchanged. With
+// none defined the preprocessed source is today's kernel.
+//   SKINNY_CPT 4 / 8      columns per thread (one A load and one unit-term shuffle serve more columns);
+//   SKINNY_SHUFFLE_TREE   the fixed 16-accumulator tree as subgroup shuffles (QTPC = 32: a column set is one subgroup),
+//                         the same adds in the same order, no group barriers;
+//   SKINNY_STAGE_A        each step's A rows (at most 8, K formats: QUNIT = 32) staged once per group in group memory,
+//                         read through the same aLo/aHi conversions as load8A.
+#ifndef SKINNY_CPT
+#define SKINNY_CPT 2
+#endif
+#ifndef SKINNY_SHUFFLE_TREE
+#define SKINNY_SHUFFLE_TREE 0
+#endif
+#ifndef SKINNY_STAGE_A
+#define SKINNY_STAGE_A 0
+#endif
+
 [vk::constant_id(3)] const uint QROWS = 16;
 // Threads per column set: 32 (paired) or 16. Result-preserving.
 [vk::constant_id(4)] const uint QTPC = 16;
 
 static const uint THREADS = 256;
 static const uint MAXM = 16;
-static const uint CPT = 2;
+static const uint CPT = SKINNY_CPT;
 
 groupshared float red[CPT][THREADS];
+
+#if SKINNY_STAGE_A
+static const uint STAGE_ROWS = 8;
+static const uint STAGE_WORDS = 32 * 32 / 2;   // QTPC <= 32 units of QUNIT = 32 elements, two FP16 per word
+groupshared uint aStage[STAGE_ROWS * STAGE_WORDS];
+
+// load8A's even path over the staged words: element e (even) of staged row `row`
+void load8AStaged(uint row, uint e, out float v[8])
+{
+    uint base = row * STAGE_WORDS + (e >> 1);
+    [ForceUnroll] for (uint t = 0; t < 4; t++) { uint w = aStage[base + t]; v[2 * t] = aLo(w); v[2 * t + 1] = aHi(w); }
+}
+#endif
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -31,7 +62,10 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     uint lid = local.x;
     GemmProblem pr = gemmBatchProblem(group.z);
-    uint m = min(p.m, QROWS), lane = lid % QTPC;
+    // One-row pipelines (QROWS = 1) have one row group: rowBase folds to 0 and their code is the 1.x kernel's (W5's
+    // paired check: the runtime group.y * lda offset cost one-row decode 17% in this kernel).
+    uint rowBase = QROWS > 1 ? group.y * QROWS : 0;
+    uint m = min(p.m - rowBase, QROWS), lane = lid % QTPC;
     uint col0 = group.x * (THREADS / QTPC * CPT) + lid / QTPC * CPT;
     // Accumulator `lane` (QTPC = 32: thread lane < 16 only)
     float acc[MAXM][CPT];
@@ -41,8 +75,13 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         for (uint cc = 0; cc < CPT; cc++)
             acc[i][cc] = 0.0f;
 
+#if SKINNY_STAGE_A
+    bool active = col0 < p.n;   // every thread takes every step: the staging barriers are group-wide
+    {
+#else
     if (col0 < p.n)
     {
+#endif
         uint units = p.k / QUNIT;
         uint rows[CPT];
         [ForceUnroll] for (uint cc = 0; cc < CPT; cc++) rows[cc] = min(col0 + cc, p.n - 1);
@@ -50,6 +89,19 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         // from the last unit and never added
         for (uint b0 = 0; b0 < units; b0 += QTPC)
         {
+#if SKINNY_STAGE_A
+            {
+                uint span = (min(b0 + QTPC, units) - b0) * QUNIT / 2;   // words of each row this step
+                for (uint w = lid; w < m * STAGE_WORDS; w += THREADS)
+                {
+                    uint r = w / STAGE_WORDS, c = w - r * STAGE_WORDS;
+                    if (c < span) aStage[w] = a[((pr.baseA + (rowBase + r) * p.lda + b0 * QUNIT) >> 1) + c];
+                }
+                GroupMemoryBarrierWithGroupSync();
+            }
+            if (active)
+            {
+#endif
             uint bl = b0 + lane;
             bool valid = bl < units;
             bl = min(bl, units - 1);
@@ -73,7 +125,11 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
                 {
                     if (i >= m) break;
                     float av[8];
-                    load8A(pr.baseA + i * p.lda + q0, av);
+#if SKINNY_STAGE_A
+                    load8AStaged(i, (bl - b0) * QUNIT + c8, av);
+#else
+                    load8A(pr.baseA + (rowBase + i) * p.lda + q0, av);
+#endif
                     [ForceUnroll]
                     for (uint t = 0; t < 8; t++)
                     {
@@ -110,9 +166,32 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
                     else if (valid) acc[i][cc] = addUnitTerms(acc[i][cc], t0, t1);
                 }
             }
+#if SKINNY_STAGE_A
+            }   // active
+            GroupMemoryBarrierWithGroupSync();
+#endif
         }
     }
 
+#if SKINNY_SHUFFLE_TREE
+    // The fixed tree as subgroup shuffles: lane < w takes lane + w at w = 8, 4, 2, 1, as below (the same adds)
+    uint simdLane = WaveGetLaneIndex();
+    for (uint i = 0; i < m; i++)
+    {
+        [ForceUnroll]
+        for (uint cc = 0; cc < CPT; cc++)
+        {
+            float v = acc[i][cc];
+            [ForceUnroll]
+            for (uint w = 8; w > 0; w /= 2)
+            {
+                float o = WaveReadLaneAt(v, min(simdLane + w, 31u));
+                if (lane < w) v = v + o;
+            }
+            if (lane == 0 && col0 + cc < p.n) gemmStore(pr, rowBase + i, col0 + cc, v);
+        }
+    }
+#else
     // The fixed tree over the 16 accumulators (threads lane < 16 of the column set)
     for (uint i = 0; i < m; i++)
     {
@@ -132,8 +211,9 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         {
             [ForceUnroll]
             for (uint cc = 0; cc < CPT; cc++)
-                if (col0 + cc < p.n) gemmStore(pr, i, col0 + cc, red[cc][lid]);
+                if (col0 + cc < p.n) gemmStore(pr, rowBase + i, col0 + cc, red[cc][lid]);
         }
         GroupMemoryBarrierWithGroupSync();
     }
+#endif
 }
