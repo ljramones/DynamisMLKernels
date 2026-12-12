@@ -198,13 +198,35 @@ public final class Sampler implements AutoCloseable {
         }
         boolean filter = prefilter != null && restricted && k <= MAX_FILTER_K && chunks >= MIN_OPTIMIZED_CHUNKS;
         long sorted = restricted ? 4L * s.rows() * chunks * (filter ? k : CHUNK) : 16;
-        // per dispatch: closing the handles keeps them alive for the recorded commands
+        long chunkInfo = 16L * s.rows() * chunks, bestKeys = gumbel ? 8L * s.rows() * chunks : 16;
+        var slot = acquire();
+        if (slot != null) {
+            try {
+                // signal first: from here on the slot counts as in flight until this submission completes
+                encoder.signal(slot.fence, ++slot.issued);
+                slot.ensure(sorted, chunkInfo, bestKeys, words.capacity());
+                slot.writeDraws(words.array());
+                return stages(encoder, logits, tokens, s, chunks, restricted, gumbel, k, filter,
+                        slot.av, slot.ai, slot.bv, slot.bi, slot.info, slot.draws, slot.best);
+            } finally {
+                release(slot);
+            }
+        }
+        // no free slot (or no fences): buffers of its own; closing the handles keeps them alive for the recorded commands
         try (var av = scratch(sorted, "sampler-values"); var ai = scratch(sorted, "sampler-indices");
              var bv = scratch(sorted, "sampler-merged-values");
              var bi = scratch(sorted, "sampler-merged-indices");
-             var info = scratch(16L * s.rows() * chunks, "sampler-chunks");
+             var info = scratch(chunkInfo, "sampler-chunks");
              var rows = draws(words.array());
-             var best = scratch(gumbel ? 8L * s.rows() * chunks : 16, "sampler-best-keys")) {
+             var best = scratch(bestKeys, "sampler-best-keys")) {
+            return stages(encoder, logits, tokens, s, chunks, restricted, gumbel, k, filter, av, ai, bv, bi, info, rows, best);
+        }
+    }
+
+    private GpuCommandEncoder stages(GpuCommandEncoder encoder, GpuBuffer logits, GpuBuffer tokens, Shape s, int chunks,
+            boolean restricted, boolean gumbel, int k, boolean filter, GpuBuffer av, GpuBuffer ai, GpuBuffer bv, GpuBuffer bi,
+            GpuBuffer info, GpuBuffer rows, GpuBuffer best) {
+        {
             if (filter) {
                 encoder.dispatch(prefilter.get(1), Map.of(0, logits, 1, info),
                         params(s, chunks, true, chunks, CHUNK, k, 1),
@@ -240,6 +262,100 @@ public final class Sampler implements AutoCloseable {
                     params(s, chunks, restricted, lists, stride, k, 1), new Dimensions(s.rows(), 1, 1), "sample.final");
         }
         return encoder;
+    }
+
+    // --- Per-encode buffers without allocation (Phase 2b, decided 2026-12-12) --------------------------------------
+    // Each slot holds one encode's buffers: the rows' draws (host-written) and the private scratch. A slot is reused only
+    // after its own fence shows that the submission that last used it completed, so a host write never races the GPU
+    // and no two submissions in flight share a buffer, whatever the backend orders between submissions. Each slot has
+    // its own fence, so its values rise in the order its encodes are submitted. An encoder that is never submitted keeps
+    // its slot; past RING_SLOTS, encode allocates buffers of its own as before 2b, and fallbacks() counts it.
+    // For one-shot submissions: a recording would replay the slot's fence value and its draws (Phase 3's replay).
+
+    /** Slots in the ring; past them an encode allocates its own buffers. */
+    static final int RING_SLOTS = 4;
+
+    private final Object ringLock = new Object();
+    private final java.util.ArrayList<Slot> ring = new java.util.ArrayList<>();
+    private boolean fencesUnsupported;
+    private long allocations, fallbacks;
+
+    /**
+     * The ring's counters: its slots, the buffers its slots have allocated (a steady state allocates none), and the encodes
+     * that found no free slot and allocated buffers of their own.
+     */
+    public record RingStats(int slots, long allocations, long fallbacks) { }
+
+    public RingStats ringStats() {
+        synchronized (ringLock) { return new RingStats(ring.size(), allocations, fallbacks); }
+    }
+
+    private Slot acquire() {
+        synchronized (ringLock) {
+            for (var slot : ring) {
+                if (!slot.busy && slot.fence.value() >= slot.issued) { slot.busy = true; return slot; }
+            }
+            if (fencesUnsupported || ring.size() >= RING_SLOTS) { fallbacks++; return null; }
+            GpuFence fence;
+            try {
+                fence = device.fence();
+            } catch (ComputeException e) {
+                if (e.code() != ComputeException.Code.UNSUPPORTED) throw e;
+                fencesUnsupported = true;
+                fallbacks++;
+                return null;
+            }
+            var slot = new Slot(fence);
+            slot.busy = true;
+            ring.add(slot);
+            return slot;
+        }
+    }
+
+    private void release(Slot slot) {
+        synchronized (ringLock) { slot.busy = false; }
+    }
+
+    private final class Slot implements AutoCloseable {
+        final GpuFence fence;
+        long issued;      // the value this slot's last encode signals; free once the fence reaches it
+        boolean busy;     // between acquire and the end of encode
+        GpuBuffer draws, av, ai, bv, bi, info, best;
+
+        Slot(GpuFence fence) { this.fence = fence; }
+
+        void ensure(long sorted, long chunkInfo, long bestKeys, long drawBytes) {
+            av = fit(av, sorted, "sampler-values");
+            ai = fit(ai, sorted, "sampler-indices");
+            bv = fit(bv, sorted, "sampler-merged-values");
+            bi = fit(bi, sorted, "sampler-merged-indices");
+            info = fit(info, chunkInfo, "sampler-chunks");
+            best = fit(best, bestKeys, "sampler-best-keys");
+            if (draws == null || draws.descriptor().bytes() < drawBytes) {
+                if (draws != null) draws.close();
+                draws = device.allocate(new BufferDescriptor(Math.max(32, drawBytes), java.util.EnumSet.of(BufferUsage.STORAGE,
+                        BufferUsage.MAP_WRITE), Placement.SHARED).withLabel("sampler-draws"));
+                synchronized (ringLock) { allocations++; }
+            }
+        }
+
+        private GpuBuffer fit(GpuBuffer buffer, long bytes, String label) {
+            if (buffer != null && buffer.descriptor().bytes() >= Math.max(16, bytes)) return buffer;
+            if (buffer != null) buffer.close();
+            synchronized (ringLock) { allocations++; }
+            return scratch(bytes, label);
+        }
+
+        void writeDraws(byte[] words) {
+            try (var mapping = draws.map(Access.WRITE)) {
+                mapping.bytes().put(words);
+            }
+        }
+
+        @Override public void close() {
+            for (var b : new GpuBuffer[] {draws, av, ai, bv, bi, info, best}) if (b != null) b.close();
+            fence.close();
+        }
     }
 
     /** The rows' draws in a host-visible buffer, written directly: no copy command in the encoder. */
@@ -336,5 +452,16 @@ public final class Sampler implements AutoCloseable {
                 AccuracyContract.Order.FIXED, AccuracyContract.Bound.exact(), "Sampler.reference");
     }
 
-    @Override public void close() { PipelineSet.closeAll(shuffle, prefilter, pipelines); }
+    @Override public void close() {
+        RuntimeException failure = null;
+        synchronized (ringLock) {
+            for (var slot : ring) {
+                try { slot.close(); } catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
+            }
+            ring.clear();
+        }
+        try { PipelineSet.closeAll(shuffle, prefilter, pipelines); }
+        catch (RuntimeException e) { if (failure == null) failure = e; else failure.addSuppressed(e); }
+        if (failure != null) throw failure;
+    }
 }
