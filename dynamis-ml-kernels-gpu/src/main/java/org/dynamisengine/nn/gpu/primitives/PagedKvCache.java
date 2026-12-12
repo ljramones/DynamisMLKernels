@@ -139,6 +139,8 @@ public final class PagedKvCache implements AutoCloseable {
     // A page list serves every layer. Only the GPU owner thread releases or replaces its buffer.
     private Sequence tableSequence;
     private GpuBuffer pageTable;
+    /** The pages pageTable holds for tableSequence, in order. */
+    private int[] tablePages = new int[0];
     // Batched decode (1.11.1): the last batch's table, valid while no sequence's tokens or pages have changed.
     private long version;
     private List<Sequence> batchSequences = List.of();
@@ -317,7 +319,7 @@ public final class PagedKvCache implements AutoCloseable {
         int need = Math.ceilDiv(newTokens, ps) - s.pages.size() + (cow ? 1 : 0);
         requireFreePages(need);
         if (cow) detachSharedPages(encoder, s, s.pages.size() - 1, s.pages.size());
-        if (need > 0 && s == tableSequence) tableSequence = null;
+        // pages only appended: table() extends tableSequence's table in place (entries already written don't change)
         while (s.pages.size() < Math.ceilDiv(newTokens, ps)) {
             int page = freePages.poll();
             refs[page] = 1;
@@ -462,11 +464,25 @@ public final class PagedKvCache implements AutoCloseable {
         return batchTable.slice(0, batchTable.bytes());
     }
 
-    /** A retained view of the immutable table. Recorded bindings keep their snapshot across page changes. */
+    /**
+     * A retained view of the sequence's page table. Entries, once written, never change in a buffer: when pages are only
+     * appended (decode), the new entries are written in place after the old ones, so a recorded binding still reads the
+     * pages it was recorded with (it reads only as many as its token count covers), and steady-state decode allocates
+     * nothing (Phase 2b). A changed entry (a copy-on-write detach, a truncation) or another sequence gets a new buffer,
+     * sized for the pool's pages so later appends fit.
+     */
     synchronized GpuBuffer table(Sequence s) {
         live(s);
-        if (s != tableSequence) {
-            long bytes = Math.max(16, 4L * s.pages.size());
+        if (s == tableSequence && appendable(s)) {
+            if (tablePages.length != s.pages.size()) {
+                try (var mapping = pageTable.map(Access.WRITE)) {
+                    var words = mapping.bytes().asIntBuffer();
+                    for (int page : s.pages) words.put(page);   // the same values for the entries already there
+                }
+                tablePages = s.pages.stream().mapToInt(Integer::intValue).toArray();
+            }
+        } else {
+            long bytes = Math.max(16, 4L * Math.max(s.pages.size(), config.pages()));
             var next = device.allocate(new BufferDescriptor(bytes, EnumSet.of(BufferUsage.STORAGE, BufferUsage.MAP_WRITE),
                     Placement.SHARED).withLabel("kv-page-table"));
             try (var mapping = next.map(Access.WRITE)) {
@@ -479,8 +495,16 @@ public final class PagedKvCache implements AutoCloseable {
             if (pageTable != null) pageTable.close();
             pageTable = next;
             tableSequence = s;
+            tablePages = s.pages.stream().mapToInt(Integer::intValue).toArray();
         }
         return pageTable.slice(0, pageTable.bytes());
+    }
+
+    /** Whether tableSequence's table can take s's pages in place: its entries are a prefix of them, and they fit. */
+    private boolean appendable(Sequence s) {
+        if (pageTable == null || pageTable.bytes() < 4L * s.pages.size() || tablePages.length > s.pages.size()) return false;
+        for (int i = 0; i < tablePages.length; i++) if (tablePages[i] != s.pages.get(i)) return false;
+        return true;
     }
 
     /** The pool's state now (no GPU sync). */
