@@ -2,6 +2,8 @@ package org.dynamisengine.nn.gpu.primitives;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -15,6 +17,7 @@ import org.dynamisengine.gpu.api.compute.BufferUsage;
 import org.dynamisengine.gpu.api.compute.GpuBuffer;
 import org.dynamisengine.gpu.api.compute.GpuDevice;
 import org.dynamisengine.gpu.api.compute.GpuProvider;
+import org.dynamisengine.gpu.api.compute.GpuRecording;
 import org.dynamisengine.gpu.api.compute.Placement;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,6 +54,12 @@ abstract class DecodeAttentionConformance {
     }
 
     Filled fill(int kvHeads, int d, int keys, SplittableRandom r) {
+        return fill(PagedKvCache.create(device, new PagedKvCache.Config(1, kvHeads, d, page(), Math.ceilDiv(keys, page()) + 2)),
+                kvHeads, d, keys, r);
+    }
+
+    /** A new sequence of {@code keys} random tokens in {@code cache} (whose Filled.close() also closes the cache). */
+    Filled fill(PagedKvCache cache, int kvHeads, int d, int keys, SplittableRandom r) {
         short[][][] k = new short[kvHeads][keys][d], v = new short[kvHeads][keys][d];
         var kb = ByteBuffer.allocate(2 * kvHeads * keys * d).order(ByteOrder.LITTLE_ENDIAN);
         var vb = ByteBuffer.allocate(2 * kvHeads * keys * d).order(ByteOrder.LITTLE_ENDIAN);
@@ -64,7 +73,6 @@ abstract class DecodeAttentionConformance {
                     vb.putShort(v[h][j][i]);
                 }
             }
-        var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, kvHeads, d, page(), Math.ceilDiv(keys, page()) + 2));
         var sequence = cache.newSequence();
         try (var gk = buffer(kb.capacity()); var gv = buffer(vb.capacity()); var e = device.encoder()) {
             e.upload(gk, kb.array()).upload(gv, vb.array());
@@ -133,6 +141,105 @@ abstract class DecodeAttentionConformance {
             for (int r = 0; r < queries; r++)
                 for (int i = 0; i < want[h][r].length; i++)
                     assertEquals(want[h][r][i], got[h][r][i], what + " head " + h + " row " + r + " (n = " + (keys - queries + 1 + r) + ") dim " + i);
+    }
+
+    /**
+     * Phase 2b, amendment C (2026-12-12): growing the pools, by reallocating and copying them, changes no bit. Decode
+     * attention over a sequence gives the same output before and after a growth, a sequence written into pages that exist
+     * only since the growth equals the twin, and the pool generation advances (recorded work is stale).
+     */
+    @Test void growingThePoolsKeepsTheBits() {
+        var r = new SplittableRandom(77);
+        int kvHeads = 2, heads = 8, d = 128, keys = 300, rows = 4;
+        try (var f = fill(kvHeads, d, keys, r)) {
+            var cache = f.cache();
+            var q = queries(heads, rows, d, r);
+            short[][][] before = run(f, q, 0);
+            long generation = cache.poolGeneration();
+            int pages = cache.config().pages(), grown = 2 * pages + 3;
+            var pause = cache.grow(grown);
+            System.out.println("kv growth " + device.adapter().name() + ": " + pages + " -> " + grown + " pages, " + pause.toNanos() / 1e6 + " ms");
+            assertEquals(generation + 1, cache.poolGeneration());
+            assertEquals(grown, cache.config().pages());
+            assertEquals(grown - Math.ceilDiv(keys, page()), cache.stats().free());
+            short[][][] after = run(f, q, 0);
+            for (int h = 0; h < heads; h++)
+                for (int row = 0; row < rows; row++) assertArrayEquals(before[h][row], after[h][row], "head " + h + ", row " + row + " after growth");
+            assertSame(twin(f, q, keys, 0), after, keys, "after growth");
+            int more = (grown - pages - 1) * page();
+            var g = fill(cache, kvHeads, d, more, r);
+            try {
+                assertTrue(java.util.Arrays.stream(g.sequence().pages()).anyMatch(page -> page >= pages), "uses a page made by the growth");
+                var q2 = queries(heads, rows, d, r);
+                assertSame(twin(g, q2, more, 0), run(g, q2, 0), more, "on pages made by the growth");
+            } finally {
+                g.sequence().close();
+            }
+            assertThrows(IllegalArgumentException.class, () -> cache.grow(grown - 1));
+        }
+    }
+
+    /**
+     * Phase 2b gate (Larry, 2026-12-12): a step recorded before a growth is refused afterwards (requireCurrent), never
+     * replayed against the old pool; re-recorded, it equals a fresh run.
+     */
+    @Test void aStaleRecordingIsRefusedAfterGrowth() {
+        var r = new SplittableRandom(78);
+        int kvHeads = 2, heads = 8, d = 128, keys = 300, rows = 2;
+        try (var f = fill(kvHeads, d, keys, r)) {
+            var cache = f.cache();
+            var q = queries(heads, rows, d, r);
+            short[][][] fresh = run(f, q, 0);
+            long generation = cache.poolGeneration();
+            assertArrayEquals(flat(fresh), flat(replayTwice(f, q)), "a recording replays like a fresh run");
+            cache.grow(cache.config().pages() + 5);
+            var stale = assertThrows(IllegalStateException.class, () -> cache.requireCurrent(generation));
+            assertTrue(stale.getMessage().contains("re-record"), stale.getMessage());
+            cache.requireCurrent(cache.poolGeneration());
+            assertArrayEquals(flat(fresh), flat(replayTwice(f, q)), "re-recorded after growth, it equals the fresh run");
+        }
+    }
+
+    private static short[] flat(short[][][] o) {
+        int n = 0;
+        for (short[][] h : o) for (short[] row : h) n += row.length;
+        short[] out = new short[n];
+        int i = 0;
+        for (short[][] h : o) for (short[] row : h) for (short x : row) out[i++] = x;
+        return out;
+    }
+
+    /** Records the pass once, checks the cache's generation, submits the recording twice, and returns the second output. */
+    private short[][][] replayTwice(Filled f, short[][][] q) {
+        int heads = q.length, queries = q[0].length, d = q[0][0].length;
+        var qb = ByteBuffer.allocate(2 * heads * queries * d).order(ByteOrder.LITTLE_ENDIAN);
+        for (short[][] h : q) for (short[] row : h) for (short x : row) qb.putShort(x);
+        short[][][] o = new short[heads][queries][d];
+        try (var attention = DecodeAttention.create(device); var gq = buffer(qb.capacity()); var go = buffer(qb.capacity())) {
+            try (var e = device.encoder()) {
+                e.upload(gq, qb.array());
+                try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+            }
+            long generation = f.cache().poolGeneration();
+            GpuRecording recording;
+            try (var e = device.encoder()) {
+                attention.encode(e, gq, f.cache(), 0, f.sequence(), go, heads, queries, 0, (float) (1 / Math.sqrt(d)));
+                recording = e.record();
+            }
+            try (recording) {
+                for (int run = 0; run < 2; run++) {
+                    f.cache().requireCurrent(generation);
+                    try (var s = device.queue().submit(recording)) { assertTrue(s.await(WAIT)); }
+                }
+            }
+            try (var e = device.encoder()) {
+                var read = e.download(go);
+                try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                var shorts = ByteBuffer.wrap(read.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+                for (short[][] h : o) for (short[] row : h) shorts.get(row);
+            }
+        }
+        return o;
     }
 
     @Test void equalsTheTwin() {
