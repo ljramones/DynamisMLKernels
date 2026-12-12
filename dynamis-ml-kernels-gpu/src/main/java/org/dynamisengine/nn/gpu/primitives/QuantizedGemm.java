@@ -35,9 +35,10 @@ public final class QuantizedGemm implements AutoCloseable {
     /** How the multiply is computed. */
     public enum Algorithm {
         /**
-         * Decode ({@code m <= 16}): a row of W's units (blocks; 32 elements of a K format) is dealt to 32 lanes (unit
-         * {@code u} to lane {@code u % 32}); each lane adds its units' terms in order, then the lanes combine in a
-         * fixed tree.
+         * Decode ({@code m <= 16}), contract v2 C2.1: a row of W's units (blocks; 32 elements of a K format) goes to 16
+         * accumulators (unit {@code u} to accumulator {@code u % 16}); each adds its units' terms in order, then the
+         * accumulators combine in a fixed tree at strides 8, 4, 2, 1. The thread mapping is outside the order. (Through
+         * 0.1.x: 32 lanes, unit {@code u} to lane {@code u % 32}.)
          */
         SKINNY,
         /** Any m: 64 x 64 tiles, each element adding its units' terms in order. */
@@ -552,7 +553,7 @@ public final class QuantizedGemm implements AutoCloseable {
     /** The contract of {@code algorithm} with {@code input} activations, writing {@code output} through {@code epilogue}. */
     public static AccuracyContract contract(Algorithm algorithm, Input input, Precision output, Epilogue epilogue) {
         String order = algorithm == Algorithm.SKINNY
-                ? "FP32: per block s = sum a q in order of k (exact products), then fl(d s) [+ fl(m sum a)]; blocks dealt to 32 lanes, each in order, then a fixed tree"
+                ? "FP32: per block s = sum a q in order of k (exact products), then fl(d s) [+ fl(m sum a)]; blocks to 16 accumulators (block u to u % 16), each in order, then a fixed tree at strides 8, 4, 2, 1 (contract v2 C2.1)"
                 : "FP32: per block s = sum a q in order of k (exact products), then fl(d s) [+ fl(m sum a)]; blocks in order";
         String bound = "against A times the dequantized W: |C - exact| <= (k + 2) 2^-24 sum |a w|"
                 + (epilogue.equals(Epilogue.NONE) ? "" : "; then the epilogue in FP32") + (output == Precision.FP16 ? "; then one rounding to half" : "");

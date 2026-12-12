@@ -32,6 +32,16 @@ A draft, filled in as Phase 2a lands. 0.2.0 implements contract v2, and its GitH
   - **`Rope.Table.standard`** computes with `StrictMath`.
   - **Result:** each is bit for bit with its CPU twin on Metal, MoltenVK and lavapipe. Default mode's bits are unchanged.
 
+## Performance
+
+- **SKINNY passes of 2–16 rows load each weight once per 4 rows (W5).** Rows run in groups of R = 4, and the paired
+  32-thread mapping reduces through a shuffle tree. This changes only the thread mapping: every row's C2.1 order, and
+  so its bits, is unchanged (`skinnyEveryMappingEqualsTheC21Order`). On the Llama 3.1 8B engine (ExpressoInference, paired against
+  the same engine without row groups), a 16-token append takes 0.56 of the time at 4K and 0.73–0.75 at 32K; 2- and
+  4-token appends 0.96–0.99.
+- **One-row passes are unchanged.** Their pipelines compile to the same GPU code as before row groups, byte for byte
+  (96 pipelines checked on M4 Max: every one-row kernel, format and thread mapping, in both modes).
+
 ## Verification notes
 
 - **The Metal shader-validation job** runs the compact counterparts of 14 staged attention kernels over 16 KB, as recorded in `docs/primitives.md`. A test fails if that set changes.
