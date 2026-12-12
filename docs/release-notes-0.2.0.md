@@ -1,6 +1,6 @@
-# DynamisMLKernels 0.2.0 (draft)
+# DynamisMLKernels 0.2.0
 
-A draft, filled in as Phase 2a lands. 0.2.0 implements contract v2, and its GitHub release is written from this file at W6. Not released.
+0.2.0 implements contract v2: the inference kernels' summation orders are fixed, so outputs depend only on a computation's own inputs, never on how many rows share a pass or on the device's scheduling. Default mode is repeatable on a device; fast exact mode is the same on every device. The contract is in [`docs/primitives.md`](primitives.md#contract-v2-020). Requires DynamisGPU 2.1.0 and Vectrix 5.0.0.
 
 ## API changes
 
