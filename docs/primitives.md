@@ -40,10 +40,10 @@ Contract v2 fixes the summation orders of the inference kernels, so outputs depe
 
 | Item | What it fixes | Details |
 |---|---|---|
-| C2.1 Quantized GEMV order | Every GEMV of at most 16 rows, the vocab head included: a row of W's units (blocks; 32 elements of a K format) goes to 16 accumulators (unit u to accumulator u mod 16, in order), then a fixed tree at strides 8, 4, 2, 1. The thread mapping is outside the contract (paired 32-thread or 16×1; row groups of R = 4; the shuffle-tree reduction): every kernel equals the order's emulation bit for bit (`skinnyEveryMappingEqualsTheC21Order`). Admission, on captured Llama 3.1 8B operands: mean and max error 0.434× / 0.326× a sequential chain at k = 4096, 0.309× / 0.235× at k = 14336 (bar 0.5×). | `QuantizedGemm`, SKINNY |
+| C2.1 Quantized GEMV order | Every GEMV of at most 16 rows, the vocab head included: a row of W's units (blocks; 32 elements of a K format) goes to 16 accumulators (unit u to accumulator u mod 16, in order), then a fixed tree at strides 8, 4, 2, 1. The thread mapping is outside the contract (paired 32-thread or 16×1; row groups of R = 4; the shuffle-tree reduction): every kernel equals the order's emulation bit for bit (`skinnyEveryMappingEqualsTheC21Order`). Admission, on captured Llama 3.1 8B operands (29 weights, 16 decode rows each), aggregated per shape class: mean and max error 0.434× / 0.326× a sequential chain at k = 4096, 0.309× / 0.235× at k = 14336 (bar 0.5×). In units of u·Σ\|a\|\|w\| against the exact FP64 product: mean 0.049 and max 2.41 against the chain's 0.113 and 7.40 at k = 4096, and mean 0.045 and max 1.53 against 0.147 and 6.52 at k = 14336. | `QuantizedGemm`, SKINNY |
 | C2.2 Row-count independence | Every pass of at most 16 rows runs C2.1 SKINNY and C2.4 attention. Above 16 rows, the decode form runs 16-row passes; the prefill form runs FP16 reconstruction (default mode) or TILED (fast exact) with prefill attention chosen by each segment's own rows. | engine routing |
 | C2.3 Fusion boundaries | Values crossing a fused-kernel boundary stay FP16; every fused kernel equals its unfused composition byte for byte. | `QuantizedGemm.encodeFusedQ4kUpGate` |
-| C2.4 Decode attention | 1–16 query rows: partition size fixed per key-count range (never the device or row count), keys as the outer loop, online softmax in key-batch order, software exp (0 below −70), a fixed merge tree. | `DecodeAttention` |
+| C2.4 Decode attention | 1–16 query rows: partition size fixed per key-count range (never the device or row count): 32 · NSG key streams, with NSG = 1 up to 2,048 keys, 2 up to 4,096 and 4 above (`DecodeAttention.subStreams`). Keys as the outer loop, online softmax in key-batch order, software exp (0 below −70), a fixed merge tree. | `DecodeAttention` |
 | C2.5 Prefill attention | Default mode: MLX's steel attention with safe math, contraction off and the precise exp2, repeatable on a device (a recorded device-order exception, D1). Fast exact mode runs the fixed-order flash instead (C2.8). | `PrefillAttention` |
 | C2.6 Prefill contract | The same input with the same chunking gives the same KV bits. | engine test |
 | C2.7 Sampler | Gumbel-max keyed on (seed, absolute position, token id), software exp and log, sums left to right over the sorted candidates; top-p without top-k over the 1,024 most likely tokens. Masks and bias apply to the raw logits before scaling by 1/T (l' = fl(l + bias), then −∞ where masked; Phase 2b implements them). | `Sampler` |
@@ -405,7 +405,7 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
       0.1.x's.
     - **16 × 1 elsewhere:** 16 threads per output, one accumulator each.
     - **Override:** `dynamismlkernels.gemv.threads` (16 or 32).
-    - **Speed:** on the 40-core M4 Max, 4K decode is 1.0–1.3% slower than 0.1.x, concentrated in SKINNY and
+    - **Speed:** on the 40-core M4 Max, 4K decode is 0.5–1.3% slower than 0.1.x across three measurements (0.5% for the shipped build), concentrated in SKINNY and
       packed K/V. 16 × 1 was 2.4% slower, 8 × 2 5.9%, and a software-pipelined paired shuffle 1.8% (Phase 2a W1).
   - **Checks:** every mapping must equal the order's CPU twin bit for bit (`C21OrderTest`,
     `QuantizedConformance#skinnyEveryMappingEqualsTheC21Order`, and the fixed-kernel tests in every mapping). That
