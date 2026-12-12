@@ -17,6 +17,7 @@ repository = Path(repository_arg).resolve()
 out = repository.parent
 root = Path(__file__).resolve().parents[1]
 stamp = ET.parse(root / "pom.xml").getroot().find("{*}properties/{*}project.build.outputTimestamp").text
+dynamisgpu = ET.parse(root / "pom.xml").getroot().find("{*}properties/{*}dynamisgpu.version").text
 release_time = datetime.datetime.fromisoformat(stamp)
 entry_time = release_time.utctimetuple()[:6]
 artifacts = ["dynamis-ml-kernels-parent", "dynamis-ml-kernels-cpu", "dynamis-ml-kernels-gpu"]
@@ -51,9 +52,9 @@ This Maven repository bundle is distributed through GitHub, not Maven Central. R
   org.dynamisengine:dynamis-ml-kernels-gpu:{version}  (JPMS org.dynamisengine.nn.gpu.primitives)
 
 Install with `sh install.sh`, or use this directory's repository/ folder as a Maven file repository.
-Licence: Apache 2.0 (LICENSE). Third-party notices, including llama.cpp's MIT licence for the Metal decode-attention
-kernels: THIRD-PARTY-NOTICES (also META-INF/ in every jar).
-Install first: dynamis-parent 1.0.1, Vectrix 5.0.0 and DynamisGPU 2.0.0 from their GitHub releases
+Licence: Apache 2.0 (LICENSE). Third-party notices, including the MIT licences of llama.cpp (the Metal decode-attention
+kernels) and MLX (the Metal prefill-attention kernel): THIRD-PARTY-NOTICES (also META-INF/ in every jar).
+Install first: dynamis-parent 1.0.1, Vectrix 5.0.0 and DynamisGPU {dynamisgpu} from their GitHub releases
 (https://github.com/ljramones/dynamis-parent, .../vectrix, .../DynamisGPU).
 """
 install = f"""#!/bin/sh

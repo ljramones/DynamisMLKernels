@@ -31,7 +31,8 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * <p>
  * Under shader validation ({@code MTL_SHADER_VALIDATION=1}) Metal instruments each kernel and reports, and enforces with
  * the API layer, twice its threadgroup memory. There the limit isn't asserted (the figures are the instrumented ones);
- * the report lists the kernels over half the limit, which can't be dispatched under shader validation.
+ * the report lists the kernels over half the limit, which can't be dispatched under shader validation. Since DynamisGPU
+ * 2.1.0 such a pipeline is refused at creation ({@code RESOURCE_EXHAUSTED}); the test counts a refusal as over the limit.
  * {@code -Dphase2a.extraMetal=FILE,...} adds stand-alone Metal sources (the entry named after the file), to measure a
  * kernel outside the libraries.
  */
@@ -44,13 +45,15 @@ class MetalThreadgroupMemoryTest {
             long max = caps.maxGroupSharedBytes();
             record Row(String name, long bytes) {}
             List<Row> rows = new ArrayList<>();
-            List<String> skipped = new ArrayList<>(), over = new ArrayList<>();
+            List<String> skipped = new ArrayList<>(), over = new ArrayList<>(), refused = new ArrayList<>();
             for (KernelLibrary library : List.of(GemmF16.KERNELS, DecodeAttention.METAL_KERNELS)) {
                 for (String name : new java.util.TreeSet<>(library.kernels())) {
                     var accesses = Collections.nCopies(Math.max(1, library.buffers(name).size()), Access.READ_WRITE);
                     try (var p = device.pipeline(library.pipeline(name, accesses, caps.dataTypes(), caps.shaderFeatures()))) {
                         rows.add(new Row(name, p.limits().groupSharedBytes()));
                     } catch (ComputeException e) {
+                        // DynamisGPU 2.1.0 refuses an over-budget pipeline at creation (RESOURCE_EXHAUSTED): over the limit.
+                        if (e.code() == ComputeException.Code.RESOURCE_EXHAUSTED) { refused.add(name + " (refused at creation)"); continue; }
                         if (e.code() != ComputeException.Code.UNSUPPORTED) throw e;
                         skipped.add(name + " (" + e.getMessage() + ")");
                     }
@@ -72,6 +75,7 @@ class MetalThreadgroupMemoryTest {
             for (int i = 0; i < Math.min(12, rows.size()); i++) report.append(String.format(Locale.ROOT, "  %-48s %6d%n", rows.get(i).name(), rows.get(i).bytes()));
             boolean shaderValidation = "1".equals(System.getenv("MTL_SHADER_VALIDATION"));
             for (Row r : rows) if (r.bytes() > max) over.add(r.name() + " " + r.bytes());
+            over.addAll(refused);
             report.append(shaderValidation ? "under shader validation (instrumented, doubled sizes), not dispatchable here: " : "over the limit: ")
                     .append(over).append("\nskipped (unsupported here): ").append(skipped.size()).append('\n');
             System.out.println(report);
