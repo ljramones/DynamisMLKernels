@@ -275,7 +275,9 @@ public final class PagedKvCache implements AutoCloseable {
     public synchronized Sequence fork(Sequence s) {
         live(s);
         var f = newSequence();
-        for (int page : s.pages) { refs[page]++; f.pages.add(page); }
+        // only the pages holding written positions: pages admitted past them stay s's (see admit)
+        int written = Math.ceilDiv(s.tokens, config.pageSize());
+        for (int i = 0; i < written; i++) { int page = s.pages.get(i); refs[page]++; f.pages.add(page); }
         f.tokens = s.tokens;
         return f;
     }
@@ -306,19 +308,43 @@ public final class PagedKvCache implements AutoCloseable {
         live(s);
         if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
         int ps = config.pageSize();
-        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.getLast()] > 1;
+        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.get(s.tokens / ps)] > 1;
         return Math.max(0, Math.ceilDiv(Math.addExact(s.tokens, tokens), ps) - s.pages.size()) + (cow ? 1 : 0);
+    }
+
+    /**
+     * Admission (Phase 2b): gives {@code s} the pages for {@code tokens} more positions, without writing KV or advancing
+     * {@link Sequence#tokens()}. Later {@link #reserve}s up to that length take no pages, so a serving layer can promise a
+     * request its KV before running it. Throws {@link ComputeException.Code#RESOURCE_EXHAUSTED}, changing nothing, if
+     * the pool has too few free pages. Admitted pages are released by {@link #truncate} and {@link Sequence#close()},
+     * and are never shared by {@link #fork}.
+     */
+    public synchronized void admit(Sequence s, int tokens) {
+        live(s);
+        if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
+        int want = Math.ceilDiv(Math.addExact(s.tokens, tokens), config.pageSize());
+        int need = want - s.pages.size();
+        if (need <= 0) return;
+        requireFreePages(need);
+        while (s.pages.size() < want) {
+            int page = freePages.poll();
+            refs[page] = 1;
+            s.pages.add(page);
+        }
+        version++;
     }
 
     public synchronized GpuCommandEncoder reserve(GpuCommandEncoder encoder, Sequence s, int tokens) {
         live(s);
         if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
         int ps = config.pageSize();
-        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.getLast()] > 1;
+        // the partly filled page by index: admitted pages may follow it (admit)
+        int partial = s.tokens / ps;
+        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.get(partial)] > 1;
         int newTokens = Math.addExact(s.tokens, tokens);
-        int need = Math.ceilDiv(newTokens, ps) - s.pages.size() + (cow ? 1 : 0);
+        int need = Math.max(0, Math.ceilDiv(newTokens, ps) - s.pages.size()) + (cow ? 1 : 0);
         requireFreePages(need);
-        if (cow) detachSharedPages(encoder, s, s.pages.size() - 1, s.pages.size());
+        if (cow) detachSharedPages(encoder, s, partial, partial + 1);
         // pages only appended: table() extends tableSequence's table in place (entries already written don't change)
         while (s.pages.size() < Math.ceilDiv(newTokens, ps)) {
             int page = freePages.poll();

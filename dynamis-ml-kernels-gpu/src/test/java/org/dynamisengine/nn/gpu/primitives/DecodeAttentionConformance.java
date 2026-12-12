@@ -200,6 +200,38 @@ abstract class DecodeAttentionConformance {
         }
     }
 
+    /**
+     * Phase 2b admission: admit gives a sequence pages without writing KV or advancing it; a fork shares only written
+     * pages; an admission past the free pages is RESOURCE_EXHAUSTED and changes nothing; attention is unchanged.
+     */
+    @Test void admittedPagesAreReservedButNotWrittenOrShared() {
+        var r = new SplittableRandom(79);
+        int kvHeads = 2, heads = 8, d = 128, keys = 300, rows = 2;
+        var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, kvHeads, d, page(), 64));
+        try (var f = fill(cache, kvHeads, d, keys, r)) {
+            var q = queries(heads, rows, d, r);
+            short[][][] before = run(f, q, 0);
+            int written = Math.ceilDiv(keys, page()), free = cache.stats().free();
+            cache.admit(f.sequence(), 5 * page());
+            assertEquals(keys, f.sequence().tokens(), "admission does not advance the sequence");
+            assertEquals(Math.ceilDiv(keys + 5 * page(), page()), f.sequence().pages().length);
+            assertEquals(free - (f.sequence().pages().length - written), cache.stats().free());
+            cache.admit(f.sequence(), page());   // already covered: takes nothing
+            assertEquals(Math.ceilDiv(keys + 5 * page(), page()), f.sequence().pages().length);
+            try (var g = cache.fork(f.sequence())) {
+                assertEquals(written, g.pages().length, "a fork shares only written pages");
+            }
+            int freeNow = cache.stats().free();
+            var refused = assertThrows(org.dynamisengine.gpu.api.compute.ComputeException.class, () -> cache.admit(f.sequence(), 1000 * page()));
+            assertEquals(org.dynamisengine.gpu.api.compute.ComputeException.Code.RESOURCE_EXHAUSTED, refused.code());
+            assertEquals(freeNow, cache.stats().free(), "a refused admission changes nothing");
+            short[][][] after = run(f, q, 0);
+            for (int h = 0; h < heads; h++)
+                for (int row = 0; row < rows; row++) assertArrayEquals(before[h][row], after[h][row], "head " + h + ", row " + row);
+            assertSame(twin(f, q, keys, 0), after, keys, "with admitted pages");
+        }
+    }
+
     private static short[] flat(short[][][] o) {
         int n = 0;
         for (short[][] h : o) for (short[] row : h) n += row.length;
