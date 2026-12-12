@@ -415,6 +415,86 @@ abstract class InferenceConformance {
         }
     }
 
+    /**
+     * Phase 2b (2026-12-12): the sampler takes each encode's buffers from a ring, reusing a slot only once the submission
+     * that last used it completed. Gate, for the ring and for the fallback past its slots: with several encodes in flight,
+     * every token equals the CPU twin (C2.7), as before the ring, and the logits are untouched. Encoding one step at a
+     * time, as decode does, reuses the slots with no allocation and no fallback.
+     */
+    @Test void samplerRingKeepsTokensAndLogitsWithEncodesInFlight() {
+        int rows = 4, vocab = 128256, inFlight = Sampler.RING_SLOTS + 2;
+        var shape = Sampler.Shape.of(rows, vocab);
+        var r = new SplittableRandom(21);
+        var settings = new Sampler.Settings[] {Sampler.Settings.greedy(), new Sampler.Settings(0.8f, 0, 1f, 42),
+                new Sampler.Settings(1f, 40, 1f, 7), new Sampler.Settings(0.7f, 0, 0.9f, 9)};
+        try (var sampler = Sampler.create(device)) {
+            boolean ring = true;
+            for (int wave = 0; wave < 3; wave++) {
+                var before = sampler.ringStats();
+                var logits = new float[inFlight][];
+                var draws = new java.util.ArrayList<List<Sampler.Draw>>();
+                var buffers = new java.util.ArrayList<GpuBuffer>();
+                var encoders = new java.util.ArrayList<GpuCommandEncoder>();
+                var tokens = new java.util.ArrayList<GpuReadback>();
+                var kept = new java.util.ArrayList<GpuReadback>();
+                var submissions = new java.util.ArrayList<GpuSubmission>();
+                try {
+                    for (int i = 0; i < inFlight; i++) {
+                        logits[i] = values(rows * vocab, r, 6, Precision.FP32);
+                        var d = new java.util.ArrayList<Sampler.Draw>();
+                        for (int row = 0; row < rows; row++) d.add(new Sampler.Draw(settings[(i + row) % settings.length], 1000 * wave + 10 * i + row));
+                        draws.add(d);
+                        var gl = buffer(4L * logits[i].length);
+                        var gt = buffer(4L * rows);
+                        buffers.add(gl);
+                        buffers.add(gt);
+                        var e = device.encoder();
+                        encoders.add(e);
+                        e.upload(gl, encode(logits[i], Precision.FP32));
+                        sampler.encode(e, gl, gt, shape, d);
+                        tokens.add(e.download(gt));
+                        kept.add(e.download(gl));
+                    }
+                    // every encode is recorded before any is submitted, so all of them are in flight together
+                    for (var e : encoders) submissions.add(device.queue().submit(e));
+                    for (var s : submissions) assertTrue(s.await(WAIT));
+                    for (int i = 0; i < inFlight; i++) {
+                        var b = ByteBuffer.wrap(tokens.get(i).bytes()).order(ByteOrder.LITTLE_ENDIAN);
+                        for (int row = 0; row < rows; row++) {
+                            int expect = Sampler.reference(logits[i], row * vocab, vocab, draws.get(i).get(row));
+                            assertEquals(expect, b.getInt(4 * row), "wave " + wave + ", encode " + i + ", row " + row);
+                        }
+                        assertArrayEquals(encode(logits[i], Precision.FP32), kept.get(i).bytes(), "the sampler left the logits unchanged");
+                    }
+                } finally {
+                    for (var s : submissions) s.close();
+                    for (var e : encoders) e.close();
+                    for (var b : buffers) b.close();
+                }
+                var after = sampler.ringStats();
+                System.out.println("sampler ring " + device.adapter().name() + " wave " + wave + ": " + after);
+                if (after.slots() == 0) { ring = false; continue; }   // a device without fences: every encode falls back
+                assertEquals(Sampler.RING_SLOTS, after.slots());
+                assertEquals(before.fallbacks() + inFlight - Sampler.RING_SLOTS, after.fallbacks(), "encodes past the slots fall back");
+                if (wave > 0) assertEquals(before.allocations(), after.allocations(), "a later wave reuses the slots' buffers");
+            }
+            // decode's pattern: one encode in flight at a time
+            var before = sampler.ringStats();
+            float[] logits = values(rows * vocab, r, 6, Precision.FP32);
+            for (int step = 0; step < 8; step++) {
+                var d = draws(settings[step % settings.length], rows, 5000 + step);
+                int[] got = sample(sampler, logits, shape, d);
+                for (int row = 0; row < rows; row++) assertEquals(Sampler.reference(logits, row * vocab, vocab, d.get(row)), got[row]);
+            }
+            var after = sampler.ringStats();
+            System.out.println("sampler ring " + device.adapter().name() + " one in flight: " + after);
+            if (ring) {
+                assertEquals(before.allocations(), after.allocations(), "steady state allocates nothing");
+                assertEquals(before.fallbacks(), after.fallbacks(), "steady state never falls back");
+            }
+        }
+    }
+
     @Test void restrictedSamplingHonorsTiesAndPartialChunks() {
         int vocab = 65549, rows = 5;
         var shape = new Sampler.Shape(rows, vocab, vocab + 11);
