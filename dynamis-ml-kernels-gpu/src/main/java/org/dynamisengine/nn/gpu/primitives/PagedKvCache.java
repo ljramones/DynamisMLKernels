@@ -42,6 +42,13 @@ import java.util.Set;
  * reclaimed by {@link Sequence#close()}. What recomputing them would cost depends on the model and the hardware, so
  * the serving layer's cost model derives it from these facts.
  * <p>
+ * <b>Growth</b> (Phase 2b, amendment C, 2026-12-12). {@link #grow} enlarges every layer's pools to more pages by
+ * reallocating each pool and copying it, byte for byte, one pool at a time, so the extra memory at any moment is one
+ * pool. Page indices, page tables and sequences are unchanged, and attention reads the same bytes at the same
+ * addresses, so no kernel changes and the results keep their bits. The pools are new buffers afterwards:
+ * {@link #poolGeneration()} counts growths, and anything that bound the old pools (a recorded step) is stale once it
+ * changes. Growth policy (when, by how much) is the caller's; geometric growth keeps it rare.
+ * <p>
  * Methods are thread-safe (synchronized); the GPU work they record must be submitted in the order recorded.
  */
 public final class PagedKvCache implements AutoCloseable {
@@ -121,9 +128,10 @@ public final class PagedKvCache implements AutoCloseable {
     }
 
     private final GpuDevice device;
-    private final Config config;
+    private Config config;
     private final GpuBuffer[] keys, values;
-    private final int[] refs;
+    private int[] refs;
+    private long poolGeneration;
     private final ArrayDeque<Integer> freePages = new ArrayDeque<>();
     private final Map<Sequence, Boolean> sequences = new IdentityHashMap<>();
     private final PipelineSet pipelines;
@@ -162,7 +170,11 @@ public final class PagedKvCache implements AutoCloseable {
     }
 
     private GpuBuffer pool(String label) {
-        return device.allocate(new BufferDescriptor(config.poolBytes(),
+        return pool(config.poolBytes(), label);
+    }
+
+    private GpuBuffer pool(long bytes, String label) {
+        return device.allocate(new BufferDescriptor(bytes,
                 EnumSet.of(BufferUsage.STORAGE, BufferUsage.TRANSFER_SOURCE, BufferUsage.TRANSFER_DESTINATION), Placement.PRIVATE).withLabel(label));
     }
 
@@ -171,12 +183,83 @@ public final class PagedKvCache implements AutoCloseable {
         return new PagedKvCache(Checks.notNull(device, "device"), Checks.notNull(config, "config"));
     }
 
-    /** Its dimensions. */
-    public Config config() { return config; }
-    /** Layer {@code layer}'s K pool: {@code pages x [kvHeads][pageSize][headDim]} FP16. */
-    public GpuBuffer keys(int layer) { return keys[layerIndex(layer)]; }
-    /** Layer {@code layer}'s V pool. */
-    public GpuBuffer values(int layer) { return values[layerIndex(layer)]; }
+    /** Its dimensions; {@link Config#pages()} grows with {@link #grow}. */
+    public synchronized Config config() { return config; }
+    /** Layer {@code layer}'s K pool: {@code pages x [kvHeads][pageSize][headDim]} FP16. A new buffer after {@link #grow}. */
+    public synchronized GpuBuffer keys(int layer) { return keys[layerIndex(layer)]; }
+    /** Layer {@code layer}'s V pool. A new buffer after {@link #grow}. */
+    public synchronized GpuBuffer values(int layer) { return values[layerIndex(layer)]; }
+
+    /** How many times {@link #grow} has replaced the pools: work recorded against older pools is stale. */
+    public synchronized long poolGeneration() { return poolGeneration; }
+
+    /**
+     * Refuses work recorded against older pools: throws {@link IllegalStateException} unless {@code generation}, the
+     * {@link #poolGeneration()} read when the work was recorded, is the current one. A replayer calls it before every
+     * replay and re-records when it throws, so a recording is never replayed against a pool that growth replaced.
+     */
+    public synchronized void requireCurrent(long generation) {
+        if (generation != poolGeneration)
+            throw new IllegalStateException("recorded against KV pool generation " + generation + ", but the pools have grown since (now "
+                    + poolGeneration + "): re-record");
+    }
+
+    /**
+     * Enlarges every layer's K and V pools to {@code pages} pages (amendment C): each pool is reallocated and its bytes
+     * copied, then the old one released, one pool at a time, each copy submitted and awaited before the next pool is
+     * allocated. So the extra memory at any moment is one pool, and the copies come after all GPU work submitted before.
+     * Call it between steps, with this cache's recorded work submitted. Page indices and sequences don't change; the new
+     * pages are free. Throws {@link ComputeException.Code#RESOURCE_EXHAUSTED} if a pool would exceed the device's buffer or
+     * storage-binding limit, or an allocation fails; pools already grown stay grown and a later call finishes the rest.
+     *
+     * @return the time spent, for the caller's pause accounting
+     */
+    public synchronized java.time.Duration grow(int pages) {
+        open();
+        if (pages < config.pages()) throw new IllegalArgumentException("pages can only grow: " + pages + " < " + config.pages());
+        long started = System.nanoTime();
+        if (pages == config.pages()) return java.time.Duration.ZERO;
+        var grown = new Config(config.layers(), config.kvHeads(), config.headDim(), config.pageSize(), pages);
+        var caps = device.capabilities();
+        long limit = Math.min(caps.maxBufferBytes(), caps.maxStorageRange());
+        if (grown.poolBytes() > limit)
+            throw new ComputeException(ComputeException.Code.RESOURCE_EXHAUSTED,
+                    "a pool of " + pages + " pages is " + grown.poolBytes() + " bytes, above the device's limit of " + limit);
+        long used = config.poolBytes();
+        for (int l = 0; l < config.layers(); l++) {
+            keys[l] = regrow(keys[l], used, grown.poolBytes(), "kv-keys-" + l);
+            values[l] = regrow(values[l], used, grown.poolBytes(), "kv-values-" + l);
+        }
+        int before = config.pages();
+        refs = java.util.Arrays.copyOf(refs, pages);
+        for (int i = before; i < pages; i++) freePages.add(i);
+        config = grown;
+        poolGeneration++;
+        version++;
+        return java.time.Duration.ofNanos(System.nanoTime() - started);
+    }
+
+    /** One pool, at least {@code bytes}, holding {@code old}'s first {@code used} bytes; {@code old} itself if large enough. */
+    private GpuBuffer regrow(GpuBuffer old, long used, long bytes, String label) {
+        if (old.descriptor().bytes() >= bytes) return old;   // grown by an earlier, interrupted call
+        var fresh = pool(bytes, label);
+        try (var e = device.encoder()) {
+            try (var src = old.slice(0, used); var dst = fresh.slice(0, used)) {
+                e.copy(src, dst);
+            }
+            try (var submission = device.queue().submit(e)) {
+                if (!submission.await(GROW_WAIT))
+                    throw new ComputeException(ComputeException.Code.TIMEOUT, "copying a KV pool took over " + GROW_WAIT);
+            }
+        } catch (RuntimeException failure) {
+            fresh.close();
+            throw failure;
+        }
+        old.close();
+        return fresh;
+    }
+
+    private static final java.time.Duration GROW_WAIT = java.time.Duration.ofSeconds(60);
 
     /** A new, empty, pinned sequence. */
     public synchronized Sequence newSequence() {
