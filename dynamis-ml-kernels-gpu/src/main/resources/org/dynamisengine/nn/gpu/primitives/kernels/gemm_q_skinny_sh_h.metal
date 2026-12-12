@@ -745,7 +745,15 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
     (&kernelContext_14)->_S1 = _builtinWaveLaneIndex_0;
     uint lid_0 = local_0.x;
     GemmProblem_0 _S59 = gemmBatchProblem_0(group_0.z, &kernelContext_14);
-    uint rowBase_0 = group_0.y * QROWS_0;
+    uint rowBase_0;
+    if(QROWS_0 > 1U)
+    {
+        rowBase_0 = group_0.y * QROWS_0;
+    }
+    else
+    {
+        rowBase_0 = 0U;
+    }
     uint _S60 = min((&kernelContext_14)->p_0->m_1 - rowBase_0, QROWS_0);
     uint _S61 = lid_0 % QTPC_0;
     uint _S62 = group_0.x;

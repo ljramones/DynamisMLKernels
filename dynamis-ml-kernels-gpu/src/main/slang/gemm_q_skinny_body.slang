@@ -62,7 +62,9 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     uint lid = local.x;
     GemmProblem pr = gemmBatchProblem(group.z);
-    uint rowBase = group.y * QROWS;
+    // One-row pipelines (QROWS = 1) have one row group: rowBase folds to 0 and their code is the 1.x kernel's (W5's
+    // paired check: the runtime group.y * lda offset cost one-row decode 17% in this kernel).
+    uint rowBase = QROWS > 1 ? group.y * QROWS : 0;
     uint m = min(p.m - rowBase, QROWS), lane = lid % QTPC;
     uint col0 = group.x * (THREADS / QTPC * CPT) + lid / QTPC * CPT;
     // Accumulator `lane` (QTPC = 32: thread lane < 16 only)
