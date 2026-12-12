@@ -210,7 +210,22 @@ class QuantizedMatrixTest {
         }
         assertEquals(java.util.List.of("x", "packed", "errors"), GemmF16.KERNELS.buffers("quant_pack"));
         assertEquals(java.util.List.of("packed", "y"), GemmF16.KERNELS.buffers("quant_unpack"));
-        assertEquals(1, QuantizedGemm.rowsTier(1)); assertEquals(4, QuantizedGemm.rowsTier(3)); assertEquals(16, QuantizedGemm.rowsTier(5));
+        // the shuffle-tree kernels share SKINNY's ABI (Phase 2a W5)
+        for (String k : java.util.List.of("gemm_q_skinny_sh", "gemm_q_skinny_sh_h")) {
+            assertEquals(java.util.List.of("a", "b", "c", "epBias", "epGate", "epResidual"), GemmF16.KERNELS.buffers(k), k);
+            assertEquals(68 + 8, GemmF16.KERNELS.parameterBytes(k), k);
+            assertTrue(GemmF16.KERNELS.constants(k).keySet().containsAll(java.util.List.of("QFORMAT", "QBLOCK", "QROWS", "QTPC")), k);
+        }
+        // rows tiers: row groups of R = 4 by default (W5); R = 0 gives the 1.x tiers. One row stays one row.
+        int saved = QuantizedGemm.rowsPerLoad;
+        try {
+            QuantizedGemm.rowsPerLoad = 4;
+            assertEquals(1, QuantizedGemm.rowsTier(1)); assertEquals(4, QuantizedGemm.rowsTier(3)); assertEquals(4, QuantizedGemm.rowsTier(16));
+            QuantizedGemm.rowsPerLoad = 0;
+            assertEquals(1, QuantizedGemm.rowsTier(1)); assertEquals(4, QuantizedGemm.rowsTier(3)); assertEquals(16, QuantizedGemm.rowsTier(5));
+        } finally {
+            QuantizedGemm.rowsPerLoad = saved;
+        }
     }
 
     @Test void refusesNonFiniteValuesAndOverflowingScales() {
