@@ -81,24 +81,29 @@ public final class QuantizedGemm implements AutoCloseable {
     static int skinnyColumns(int threads) { return 256 / threads * 2; }
 
     /**
-     * Phase 2a SKINNY variant (prototype, thread mapping only; each row's C2.1 sum unchanged): "" (today's), "c4" / "c8"
-     * (4 / 8 columns per thread), "sh" (the fixed tree as subgroup shuffles; the 32-thread mapping only), "st" (A staged
-     * once per group; K formats, at most 8 rows per group, even A offsets). {@code -Ddynamismlkernels.skinny.variant};
-     * tests set the field.
+     * The SKINNY reduction tree (Phase 2a W5; Larry 2026-12-11), thread mapping only, each row's C2.1 sum unchanged:
+     * "sh" runs the fixed 16-accumulator tree as subgroup shuffles (the same adds, no group barriers; the 32-thread
+     * mapping only), "" through group memory. Null (default): "sh" for passes of more than one row where the 32-thread
+     * mapping runs, "" otherwise, so one-row passes are untouched. {@code -Ddynamismlkernels.skinny.variant=sh|""} forces
+     * one; tests set the field.
      */
-    static volatile String skinnyVariant = System.getProperty("dynamismlkernels.skinny.variant", "");
+    static volatile String skinnyVariant = System.getProperty("dynamismlkernels.skinny.variant");
 
-    /** SKINNY columns per group under {@link #skinnyVariant}. */
-    static int skinnyColumns(int threads, String variant) {
-        return 256 / threads * (variant.equals("c4") ? 4 : variant.equals("c8") ? 8 : 2);
+    /** The SKINNY tree for this mapping (threads per column set) and rows tier: {@link #skinnyVariant}'s default. */
+    static String skinnyTree(int threads, int tier) {
+        String forced = skinnyVariant;
+        if (forced != null) return forced;
+        return threads == 32 && tier > 1 ? "sh" : "";
     }
 
-    /** Whether {@code variant} supports this mapping (threads per column set), rows tier and weight format. */
+    /** SKINNY columns per group. */
+    static int skinnyColumns(int threads, String variant) { return 256 / threads * 2; }
+
+    /** Whether {@code variant} supports this mapping (threads per column set). */
     static boolean skinnyVariantSupports(String variant, int threads, int tier, QuantizedMatrix w) {
         return switch (variant) {
-            case "", "c4", "c8" -> true;
+            case "" -> true;
             case "sh" -> threads == 32;
-            case "st" -> tier <= 8 && w.format().ordinal() >= QuantizedMatrix.Format.Q4K.ordinal();
             default -> false;
         };
     }
@@ -198,12 +203,13 @@ public final class QuantizedGemm implements AutoCloseable {
     }
 
     /**
-     * Rows of A per weight load (Phase 2a multi-row SKINNY investigation): with R > 0, SKINNY passes of more than one row
-     * run in groups of R rows (threadgroup row y takes rows y*R .. y*R+R-1), each loading the weights once for its R
-     * rows. A thread mapping outside the contract: each row's C2.1 sum is unchanged. 0 (default): one group of the rows
-     * tier. {@code -Ddynamismlkernels.skinny.rowsPerLoad=R}; tests set the field.
+     * Rows of A per weight load (Phase 2a W5; Larry 2026-12-11): SKINNY passes of more than one row run in groups of R
+     * rows (threadgroup row y takes rows y*R .. y*R+R-1), each loading the weights once for its R rows. A thread mapping
+     * outside the contract: each row's C2.1 sum is unchanged. R = 4 cut 16-row passes from 13.9-17.5x one row to
+     * 5.9-8.3x. One-row passes are untouched. {@code -Ddynamismlkernels.skinny.rowsPerLoad=R} (0: one group of the rows
+     * tier, the 1.x mapping); tests set the field.
      */
-    static volatile int rowsPerLoad = Integer.getInteger("dynamismlkernels.skinny.rowsPerLoad", 0);
+    static volatile int rowsPerLoad = Integer.getInteger("dynamismlkernels.skinny.rowsPerLoad", 4);
 
     /** The rows of A a SKINNY pipeline group computes: 1, 4 or 16, so decode holds one row of accumulators (or R). */
     static int rowsTier(int m) {
@@ -218,7 +224,7 @@ public final class QuantizedGemm implements AutoCloseable {
     /** The pipeline of {@code algorithm} for {@code w}'s format and block (and SKINNY's rows tier for m), compiled once. */
     private GpuComputePipeline pipeline(Algorithm algorithm, QuantizedMatrix w, int m) {
         int rows = algorithm == Algorithm.SKINNY ? rowsTier(m) : 0;
-        String variant = algorithm == Algorithm.SKINNY && input == Input.FP16 ? skinnyVariant : "";
+        String variant = algorithm == Algorithm.SKINNY && input == Input.FP16 ? skinnyTree(threads, rows) : "";
         if (!skinnyVariantSupports(variant, threads, rows, w))
             throw new IllegalArgumentException("SKINNY variant " + variant + " does not support threads " + threads + ", rows " + rows + ", " + w.format());
         String key = algorithm + "/" + w.format() + "/" + w.block() + "/" + rows + "/" + variant;
@@ -348,9 +354,7 @@ public final class QuantizedGemm implements AutoCloseable {
                 .u32("strideB", 0).u32("strideC", s.strideC()).bool("transA", false).u32("bias", epilogue.bias().ordinal())
                 .u32("act", epilogue.activation().ordinal()).bool("gated", epilogue.gated()).bool("residual", epilogue.residual())
                 .u32("qparams", w.parameterOffset() / 4).u32("qhigh", w.highOffset() / 4).bytes();
-        if (run == Algorithm.SKINNY && input == Input.FP16 && skinnyVariant.equals("st") && (s.lda() % 2 != 0 || s.strideA() % 2 != 0 || a.offset() % 4 != 0))
-            throw new IllegalArgumentException("SKINNY variant st needs even A offsets: " + s);
-        String variantNow = run == Algorithm.SKINNY && input == Input.FP16 ? skinnyVariant : "";
+        String variantNow = run == Algorithm.SKINNY && input == Input.FP16 ? skinnyTree(threads, rowsTier(s.m())) : "";
         var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads, variantNow)), Math.ceilDiv(s.m(), rowsTier(s.m())), s.batch())
                 : new Dimensions(Math.ceilDiv(s.n(), TILE), Math.ceilDiv(s.m(), TILE), s.batch());
         return encoder.dispatch(pipeline(run, w, s.m()), Map.of(0, a, 1, packed, 2, c, 3, bias, 4, gate, 5, residual), params, groups,

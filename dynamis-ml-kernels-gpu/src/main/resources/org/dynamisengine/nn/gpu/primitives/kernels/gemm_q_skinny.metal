@@ -746,7 +746,8 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
     (&kernelContext_14)->red_0 = &red_1;
     uint lid_0 = local_0.x;
     GemmProblem_0 _S58 = gemmBatchProblem_0(group_0.z, &kernelContext_14);
-    uint _S59 = min((&kernelContext_14)->p_0->m_1, QROWS_0);
+    uint rowBase_0 = group_0.y * QROWS_0;
+    uint _S59 = min((&kernelContext_14)->p_0->m_1 - rowBase_0, QROWS_0);
     uint _S60 = lid_0 % QTPC_0;
     uint _S61 = group_0.x;
     uint _S62 = 256U / QTPC_0;
@@ -1009,7 +1010,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_0;
-                            load8A_0(_S58.baseA_0 + _S106, &av_0, &kernelContext_14);
+                            load8A_0(_S58.baseA_0 + rowBase_0 * (&kernelContext_14)->p_0->lda_1 + _S106, &av_0, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -1324,7 +1325,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_1;
-                            load8A_0(_S124 + (&kernelContext_14)->p_0->lda_1 + _S106, &av_1, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 1U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_1, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -1638,7 +1639,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_2;
-                            load8A_0(_S124 + 2U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_2, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 2U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_2, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -1952,7 +1953,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_3;
-                            load8A_0(_S124 + 3U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_3, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 3U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_3, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -2266,7 +2267,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_4;
-                            load8A_0(_S124 + 4U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_4, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 4U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_4, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -2580,7 +2581,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_5;
-                            load8A_0(_S124 + 5U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_5, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 5U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_5, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -2894,7 +2895,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_6;
-                            load8A_0(_S124 + 6U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_6, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 6U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_6, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -3208,7 +3209,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_7;
-                            load8A_0(_S124 + 7U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_7, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 7U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_7, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -3522,7 +3523,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_8;
-                            load8A_0(_S124 + 8U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_8, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 8U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_8, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -3836,7 +3837,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_9;
-                            load8A_0(_S124 + 9U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_9, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 9U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_9, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -4150,7 +4151,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_10;
-                            load8A_0(_S124 + 10U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_10, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 10U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_10, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -4464,7 +4465,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_11;
-                            load8A_0(_S124 + 11U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_11, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 11U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_11, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -4778,7 +4779,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_12;
-                            load8A_0(_S124 + 12U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_12, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 12U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_12, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -5092,7 +5093,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_13;
-                            load8A_0(_S124 + 13U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_13, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 13U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_13, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -5406,7 +5407,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_14;
-                            load8A_0(_S124 + 14U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_14, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 14U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_14, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -5720,7 +5721,7 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
                                 break;
                             }
                             thread array<float, int(8)> av_15;
-                            load8A_0(_S124 + 15U * (&kernelContext_14)->p_0->lda_1 + _S106, &av_15, &kernelContext_14);
+                            load8A_0(_S124 + (rowBase_0 + 15U) * (&kernelContext_14)->p_0->lda_1 + _S106, &av_15, &kernelContext_14);
                             if(QFORMAT_0 == 2U)
                             {
                                 _S123 = true;
@@ -7739,16 +7740,18 @@ void gemmStore_0(const GemmProblem_0 thread* q_2, uint i_1, uint j_3, float acc_
         {
             if(col0_0 < ((&kernelContext_14)->p_0->n_1))
             {
-                float _S158 = (*(&kernelContext_14)->red_0)[0U][lid_0];
-                thread GemmProblem_0 _S159 = _S58;
-                gemmStore_0(&_S159, i_2, col0_0, _S158, &kernelContext_14);
+                uint _S158 = rowBase_0 + i_2;
+                float _S159 = (*(&kernelContext_14)->red_0)[0U][lid_0];
+                thread GemmProblem_0 _S160 = _S58;
+                gemmStore_0(&_S160, _S158, col0_0, _S159, &kernelContext_14);
             }
-            uint _S160 = col0_0 + 1U;
-            if(_S160 < ((&kernelContext_14)->p_0->n_1))
+            uint _S161 = col0_0 + 1U;
+            if(_S161 < ((&kernelContext_14)->p_0->n_1))
             {
-                float _S161 = (*(&kernelContext_14)->red_0)[1U][lid_0];
-                thread GemmProblem_0 _S162 = _S58;
-                gemmStore_0(&_S162, i_2, _S160, _S161, &kernelContext_14);
+                uint _S162 = rowBase_0 + i_2;
+                float _S163 = (*(&kernelContext_14)->red_0)[1U][lid_0];
+                thread GemmProblem_0 _S164 = _S58;
+                gemmStore_0(&_S164, _S162, _S161, _S163, &kernelContext_14);
             }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);

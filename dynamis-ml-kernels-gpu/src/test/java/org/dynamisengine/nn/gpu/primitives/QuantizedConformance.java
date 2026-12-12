@@ -185,11 +185,16 @@ abstract class QuantizedConformance {
      * Contract v2 C2.1 in every thread mapping: SKINNY equals the order's CPU twin bit for bit at both k of the 8B
      * decode projections, in every rows tier (m = 1, 4, 16), on decode-like operands with activation outliers. The
      * mapping is outside the contract, so this check is what lets a mapping change (per device, or for speed) without
-     * re-qualifying the order.
+     * re-qualifying the order. W5 (Larry, 2026-12-11): row groups of R = 0 (the rows tier), 2, 4 (the default) and 8, a
+     * partial last group (m = 7), and both reduction trees: the default (the shuffle tree for more than one row under
+     * the 32-thread mapping) and the group-memory tree forced.
      */
     @Test void skinnyEveryMappingEqualsTheC21Order() {
         int savedRows = QuantizedGemm.rowsPerLoad;
+        String savedVariant = QuantizedGemm.skinnyVariant;
         try {
+        for (String variant : new String[] {null, ""}) {   // null: the default tree; "": the group-memory tree
+        QuantizedGemm.skinnyVariant = variant;
         for (int rowsPerLoad : new int[] {0, 2, 4, 8}) {   // row groups of R rows per weight load (0: the rows tier)
         QuantizedGemm.rowsPerLoad = rowsPerLoad;
         forEachMapping(() -> {
@@ -206,9 +211,10 @@ abstract class QuantizedConformance {
                         QuantizedGemm.reference(QuantizedGemm.Algorithm.SKINNY, GemmF16.Elements.fp16(a), w, packed, expect, s,
                                 GemmF16.Epilogue.NONE, null, null, null);
                         byte[] got, ab = halfBytes(a);
-                        // Phase 2a SKINNY variant under test (-Ddynamismlkernels.skinny.variant): its unsupported combinations skipped
+                        // the tree this mapping and rows tier run; a forced tree's unsupported combinations are skipped
                         int threadsNow = QuantizedGemm.threadsOverride != 0 ? QuantizedGemm.threadsOverride : 32;
-                        if (!QuantizedGemm.skinnyVariantSupports(QuantizedGemm.skinnyVariant, threadsNow, QuantizedGemm.rowsTier(m), w)) continue;
+                        String tree = QuantizedGemm.skinnyTree(threadsNow, QuantizedGemm.rowsTier(m));
+                        if (!QuantizedGemm.skinnyVariantSupports(tree, threadsNow, QuantizedGemm.rowsTier(m), w)) continue;
                         try (var g = QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, GemmF16.Input.FP16, Precision.FP32);
                              var ga = buffer(ab.length); var gw = buffer(packed.length); var gc = buffer(4L * expect.length);
                              var e = device.encoder()) {
@@ -221,15 +227,17 @@ abstract class QuantizedConformance {
                         var f = ByteBuffer.wrap(got).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
                         for (int i = 0; i < expect.length; i++)
                             assertEquals(Float.floatToRawIntBits(expect[i]), Float.floatToRawIntBits(f.get(i)),
-                                    "variant '" + QuantizedGemm.skinnyVariant + "' threads " + QuantizedGemm.threadsOverride + " rows per load " + QuantizedGemm.rowsPerLoad + " " + format
+                                    "tree '" + tree + "' threads " + QuantizedGemm.threadsOverride + " rows per load " + QuantizedGemm.rowsPerLoad + " " + format
                                             + " k=" + k + " m=" + m + " element " + i);
                     }
                 }
             }
         });
         }
+        }
         } finally {
             QuantizedGemm.rowsPerLoad = savedRows;
+            QuantizedGemm.skinnyVariant = savedVariant;
         }
     }
 
