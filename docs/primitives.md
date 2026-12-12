@@ -34,6 +34,21 @@ Every primitive since 1.7.0 publishes its accuracy contract as data (`contract(.
 Output types are `Precision.FP32` and `Precision.FP16`. FP16 output is the FP32 result rounded once to the nearest
 half.
 
+## Contract v2 (0.2.0)
+
+Contract v2 fixes the summation orders of the inference kernels, so outputs depend only on a computation's own inputs: never on how many rows share a pass, what else runs alongside, or the device's scheduling. Default mode is repeatable on a device; fast exact mode (C2.8) is the same on every device. Each item has a CPU twin and a bit-exact test.
+
+| Item | What it fixes | Details |
+|---|---|---|
+| C2.1 Quantized GEMV order | Every GEMV of at most 16 rows, the vocab head included: a row of W's units (blocks; 32 elements of a K format) goes to 16 accumulators (unit u to accumulator u mod 16, in order), then a fixed tree at strides 8, 4, 2, 1. The thread mapping is outside the contract (paired 32-thread or 16×1; row groups of R = 4; the shuffle-tree reduction): every kernel equals the order's emulation bit for bit (`skinnyEveryMappingEqualsTheC21Order`). Admission, on captured Llama 3.1 8B operands: mean and max error 0.434× / 0.326× a sequential chain at k = 4096, 0.309× / 0.235× at k = 14336 (bar 0.5×). | `QuantizedGemm`, SKINNY |
+| C2.2 Row-count independence | Every pass of at most 16 rows runs C2.1 SKINNY and C2.4 attention. Above 16 rows, the decode form runs 16-row passes; the prefill form runs FP16 reconstruction (default mode) or TILED (fast exact) with prefill attention chosen by each segment's own rows. | engine routing |
+| C2.3 Fusion boundaries | Values crossing a fused-kernel boundary stay FP16; every fused kernel equals its unfused composition byte for byte. | `QuantizedGemm.encodeFusedQ4kUpGate` |
+| C2.4 Decode attention | 1–16 query rows: partition size fixed per key-count range (never the device or row count), keys as the outer loop, online softmax in key-batch order, software exp (0 below −70), a fixed merge tree. | `DecodeAttention` |
+| C2.5 Prefill attention | Default mode: MLX's steel attention with safe math, contraction off and the precise exp2, repeatable on a device (a recorded device-order exception, D1). Fast exact mode runs the fixed-order flash instead (C2.8). | `PrefillAttention` |
+| C2.6 Prefill contract | The same input with the same chunking gives the same KV bits. | engine test |
+| C2.7 Sampler | Gumbel-max keyed on (seed, absolute position, token id), software exp and log, sums left to right over the sorted candidates; top-p without top-k over the 1,024 most likely tokens. Masks and bias apply to the raw logits before scaling by 1/T (l' = fl(l + bias), then −∞ where masked; Phase 2b implements them). | `Sampler` |
+| C2.8 Fast exact mode | In reproducible mode: C2.1 SKINNY to 16 rows and TILED above, software SiLU/GELU epilogues, fixed norms (`fixedRsqrt`), C2.4, the fixed-order flash and combine for prompts, C2.7. The same bits on Metal, MoltenVK and lavapipe. | "Fast exact mode" |
+
 ## `GemmF16`: the GEMM family
 
 `C = epilogue(alpha * op(A) * op(B) + beta * C)`:
