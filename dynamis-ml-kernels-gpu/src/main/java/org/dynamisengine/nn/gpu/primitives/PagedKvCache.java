@@ -295,6 +295,19 @@ public final class PagedKvCache implements AutoCloseable {
      * {@code encoder}. Throws {@link ComputeException.Code#RESOURCE_EXHAUSTED} if the pool has too few free pages (nothing
      * changes then).
      */
+    /**
+     * How many free pages {@link #reserve}{@code (encoder, s, tokens)} would take now: new pages for the tokens, plus one
+     * when the sequence's partial last page is shared (copied on write). A grower compares the sum over a pass's
+     * sequences with {@link Stats#free()} before reserving (Phase 2b, amendment C).
+     */
+    public synchronized int pagesNeeded(Sequence s, int tokens) {
+        live(s);
+        if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
+        int ps = config.pageSize();
+        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.getLast()] > 1;
+        return Math.max(0, Math.ceilDiv(Math.addExact(s.tokens, tokens), ps) - s.pages.size()) + (cow ? 1 : 0);
+    }
+
     public synchronized GpuCommandEncoder reserve(GpuCommandEncoder encoder, Sequence s, int tokens) {
         live(s);
         if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
