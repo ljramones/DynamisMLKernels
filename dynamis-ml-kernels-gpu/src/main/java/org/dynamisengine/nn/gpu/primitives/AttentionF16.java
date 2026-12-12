@@ -247,6 +247,102 @@ public final class AttentionF16 implements AutoCloseable {
         return new int[] {Math.ceilDiv(s.keys(), splitKeys), splitKeys};   // splits <= 256: within the combine's 1024
     }
 
+    /** The fused attention's P and range weights in reproducible mode (attention_math.slang's flashExp). */
+    static float flashExp(float x) { return x < -70f ? 0f : org.dynamisengine.vectrix.core.ReproducibleMath.exp(x); }
+
+    /**
+     * Fast exact mode's prompt attention (contract v2 C2.8): the CPU twin of the flash and combine kernels in reproducible
+     * mode, bit for bit on every backend. Q is [heads][queries][headDim] and K and V [kvHeads][cacheKeys][headDim], all
+     * FP16 bits; the result is the FP16 output, [heads][queries][headDim]. Flash shapes only ({@link #decodes} false).
+     * <ul>
+     * <li>split ranges as {@link #split}, blocks of {@link #keyBlock} keys from each range's start;</li>
+     * <li>score: fma over the head dimension in order (FP16 products are exact), times scale; keys past the range or the
+     * row's causal limit are -infinity;</li>
+     * <li>per block: m' = max(m, the block's max); alpha = exp(m - m'), P = exp(s - m') with {@link #flashExp}; l = l alpha,
+     * acc = acc alpha, then in key order l += P and acc = fma(P, v, acc);</li>
+     * <li>one range: O = acc fl(1 / l); several: M = max m, w = exp(m - M), L as 128 threads' fma(l, w) partials over
+     * ranges t, t + 128, .., then the kit's tree, O = (fma(acc, w) over the ranges in order) fl(1 / L);</li>
+     * <li>O rounded to FP16.</li>
+     * </ul>
+     */
+    public static short[] reproducibleReference(short[] q, short[] k, short[] v, Shape s) {
+        if (decodes(s)) throw new IllegalArgumentException("a decode shape runs the decode kernel, not the flash");
+        int hd = s.headDim(), hpk = s.heads() / s.kvHeads(), bc = keyBlock(variant(hd)), ck = s.cacheKeys();
+        int[] sp = split(s, false);
+        int splits = sp[0], splitKeys = sp[1], offset = s.keys() - s.queries();
+        short[] out = new short[s.heads() * s.queries() * hd];
+        float[] ss = new float[bc], ps = new float[bc];
+        for (int head = 0; head < s.heads(); head++) {
+            int kvHead = head / hpk;
+            for (int qi = 0; qi < s.queries(); qi++) {
+                int qBase = (head * s.queries() + qi) * hd;
+                int limit = s.causal() ? qi + offset + 1 : s.keys();
+                float[] ms = new float[splits], ls = new float[splits];
+                float[][] accs = new float[splits][hd];
+                for (int range = 0; range < splits; range++) {
+                    int kStart = range * splitKeys, kEnd = Math.min(s.keys(), kStart + splitKeys);
+                    float m = Float.NEGATIVE_INFINITY, l = 0f;
+                    float[] acc = accs[range];
+                    for (int b = kStart; b < kEnd; b += bc) {
+                        for (int j = 0; j < bc; j++) {
+                            int key = b + j;
+                            boolean visible = key < kEnd && key < limit;
+                            float score = 0f;
+                            if (visible) {
+                                int kBase = (kvHead * ck + key) * hd;
+                                for (int c = 0; c < hd; c++)
+                                    score = Math.fma(Float.float16ToFloat(q[qBase + c]), Float.float16ToFloat(k[kBase + c]), score);
+                            }
+                            ss[j] = visible ? score * s.scale() : Float.NEGATIVE_INFINITY;
+                        }
+                        float mb = Float.NEGATIVE_INFINITY;
+                        for (int j = 0; j < bc; j++) mb = Math.max(mb, ss[j]);
+                        float mNew = Math.max(m, mb);
+                        float alpha = m == Float.NEGATIVE_INFINITY ? 0f : flashExp(m - mNew);
+                        for (int j = 0; j < bc; j++) ps[j] = ss[j] == Float.NEGATIVE_INFINITY ? 0f : flashExp(ss[j] - mNew);
+                        m = mNew;
+                        l = l * alpha;
+                        for (int c = 0; c < hd; c++) acc[c] = acc[c] * alpha;
+                        for (int j = 0; j < bc; j++) {
+                            int key = b + j;
+                            l = l + ps[j];
+                            int vBase = (kvHead * ck + key) * hd;
+                            for (int c = 0; c < hd; c++)
+                                acc[c] = Math.fma(ps[j], key < kEnd ? Float.float16ToFloat(v[vBase + c]) : 0f, acc[c]);
+                        }
+                    }
+                    ms[range] = m;
+                    ls[range] = l;
+                    if (l == 0f) java.util.Arrays.fill(acc, 0f);
+                }
+                int oBase = (head * s.queries() + qi) * hd;
+                if (splits == 1) {
+                    float l = ls[0];
+                    for (int c = 0; c < hd; c++) out[oBase + c] = Float.floatToFloat16(l == 0f ? 0f : accs[0][c] * (1f / l));
+                    continue;
+                }
+                float mx = Float.NEGATIVE_INFINITY;
+                for (int range = 0; range < splits; range++) mx = Math.max(mx, ms[range]);
+                float[] w = new float[splits];
+                for (int range = 0; range < splits; range++) w[range] = ms[range] == Float.NEGATIVE_INFINITY ? 0f : flashExp(ms[range] - mx);
+                float[] red = new float[128];
+                for (int t = 0; t < 128; t++) {
+                    float a = 0f;
+                    for (int range = t; range < splits; range += 128) a = Math.fma(ls[range], w[range], a);
+                    red[t] = a;
+                }
+                for (int width = 64; width > 0; width /= 2) for (int t = 0; t < width; t++) red[t] = red[t] + red[t + width];
+                float total = red[0];
+                for (int c = 0; c < hd; c++) {
+                    float num = 0f;
+                    for (int range = 0; range < splits; range++) num = Math.fma(accs[range][c], w[range], num);
+                    out[oBase + c] = Float.floatToFloat16(total == 0f ? 0f : num * (1f / total));
+                }
+            }
+        }
+        return out;
+    }
+
     private static final List<Access> DECODE_ACCESSES = List.of(Access.READ, Access.READ, Access.READ, Access.WRITE, Access.READ_WRITE, Access.READ, Access.READ);
     /** Page table and LSE precede the optional length buffer. */
     private static final List<Access> FLASH_ACCESSES = List.of(Access.READ, Access.READ, Access.READ, Access.WRITE, Access.READ_WRITE, Access.READ,

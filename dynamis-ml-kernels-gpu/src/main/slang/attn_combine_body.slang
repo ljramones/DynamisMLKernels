@@ -39,7 +39,7 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     for (uint s = t; s < p.splits; s += THREADS)
     {
         float ms = partials[2 * (s * rows + row)];
-        float w = ms == dg_negative_infinity() ? 0.0f : attentionExp(ms - mx);
+        float w = ms == dg_negative_infinity() ? 0.0f : flashExp(ms - mx);
         ws[s] = w;
         acc = fma(partials[2 * (s * rows + row) + 1], w, acc);
     }
@@ -72,8 +72,8 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
                 }
             }
         }
-        lo = l == 0.0f ? 0.0f : lo / l;
-        hi = l == 0.0f ? 0.0f : hi / l;
+        lo = l == 0.0f ? 0.0f : attentionNormalize(lo, l);
+        hi = l == 0.0f ? 0.0f : attentionNormalize(hi, l);
 #if OUT_F32
         o[row * p.headDim + 2 * pair] = lo;
         o[row * p.headDim + 2 * pair + 1] = hi;

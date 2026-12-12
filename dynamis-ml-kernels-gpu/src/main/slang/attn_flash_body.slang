@@ -196,13 +196,13 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         float mb = dg_negative_infinity();
         [ForceUnroll] for (uint j = 0; j < BC; j++) mb = max(mb, ss[lr * BC + j]);
         float mNew = max(m, mb);
-        float alpha = m == dg_negative_infinity() ? 0.0f : attentionExp(m - mNew);
+        float alpha = m == dg_negative_infinity() ? 0.0f : flashExp(m - mNew);
         [ForceUnroll]
         for (uint u = 0; u < KPT; u++)
         {
             uint j = kk + u * TPR;
             float s = ss[lr * BC + j];
-            ps[lr * BC + j] = s == dg_negative_infinity() ? 0.0f : attentionExp(s - mNew);
+            ps[lr * BC + j] = s == dg_negative_infinity() ? 0.0f : flashExp(s - mNew);
         }
         m = mNew;
         GroupMemoryBarrierWithGroupSync();
@@ -252,7 +252,7 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     {
         uint pair = kk + u * TPR;
         if (pair >= d2) continue;
-        float lo = l == 0.0f ? 0.0f : accLo[u] / l, hi = l == 0.0f ? 0.0f : accHi[u] / l;
+        float lo = l == 0.0f ? 0.0f : attentionNormalize(accLo[u], l), hi = l == 0.0f ? 0.0f : attentionNormalize(accHi[u], l);
 #if OUT_F32
         o[row * p.headDim + 2 * pair] = lo;
         o[row * p.headDim + 2 * pair + 1] = hi;

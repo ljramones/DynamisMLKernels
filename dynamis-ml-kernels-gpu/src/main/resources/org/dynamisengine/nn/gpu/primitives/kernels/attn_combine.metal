@@ -159,12 +159,19 @@ float reproducibleExp_0(float x_1)
     return (fma(fma(fma(fma(fma(fma(0.0001984127011383, r_0, 0.00138888892251998), r_0, 0.00833333376795053), r_0, 0.0416666679084301), r_0, 0.1666666716337204), r_0, 0.5), r_0 * r_0, r_0) + 1.0) * (as_type<float>((uint((k1_0 + int(127)) << 23U)))) * (as_type<float>((uint((k_0 - k1_0 + int(127)) << 23U))));
 }
 
-float attentionExp_0(float x_2)
+float flashExp_0(float x_2)
 {
     float _S9;
     if(REPRODUCIBLE_MATH_0 != 0U)
     {
-        _S9 = reproducibleExp_0(x_2);
+        if(x_2 < -70.0)
+        {
+            _S9 = 0.0;
+        }
+        else
+        {
+            _S9 = reproducibleExp_0(x_2);
+        }
     }
     else
     {
@@ -266,6 +273,20 @@ uint attnAccBase_0(uint splits_0, uint rows_0)
     return 2U * splits_0 * rows_0;
 }
 
+float attentionNormalize_0(float acc_0, float l_0)
+{
+    float _S13;
+    if(REPRODUCIBLE_MATH_0 != 0U)
+    {
+        _S13 = acc_0 * (1.0 / l_0);
+    }
+    else
+    {
+        _S13 = acc_0 / l_0;
+    }
+    return _S13;
+}
+
 uint qF32ToF16_0(float f_1)
 {
     uint x_5 = (as_type<uint>((f_1)));
@@ -275,7 +296,7 @@ uint qF32ToF16_0(float f_1)
     uint h_0;
     if(e_4 == 255U)
     {
-        uint _S13 = sign_0 | 31744U;
+        uint _S14 = sign_0 | 31744U;
         if(mant_0 != 0U)
         {
             h_0 = 512U | (mant_0 >> 13U);
@@ -284,14 +305,14 @@ uint qF32ToF16_0(float f_1)
         {
             h_0 = 0U;
         }
-        return _S13 | h_0;
+        return _S14 | h_0;
     }
     int exp_0 = int(e_4) - int(112);
     if(exp_0 >= int(31))
     {
         return sign_0 | 31744U;
     }
-    bool _S14;
+    bool _S15;
     if(exp_0 <= int(0))
     {
         if(exp_0 < int(-10))
@@ -305,20 +326,20 @@ uint qF32ToF16_0(float f_1)
         uint halfway_0 = 1U << (shift_0 - 1U);
         if(rem_0 > halfway_0)
         {
-            _S14 = true;
+            _S15 = true;
         }
         else
         {
             if(rem_0 == halfway_0)
             {
-                _S14 = (h_1 & 1U) != 0U;
+                _S15 = (h_1 & 1U) != 0U;
             }
             else
             {
-                _S14 = false;
+                _S15 = false;
             }
         }
-        if(_S14)
+        if(_S15)
         {
             h_0 = h_1 + 1U;
         }
@@ -332,20 +353,20 @@ uint qF32ToF16_0(float f_1)
     uint rem_1 = mant_0 & 8191U;
     if(rem_1 > 4096U)
     {
-        _S14 = true;
+        _S15 = true;
     }
     else
     {
         if(rem_1 == 4096U)
         {
-            _S14 = (h_2 & 1U) != 0U;
+            _S15 = (h_2 & 1U) != 0U;
         }
         else
         {
-            _S14 = false;
+            _S15 = false;
         }
     }
-    if(_S14)
+    if(_S15)
     {
         h_0 = h_2 + 1U;
     }
@@ -409,15 +430,15 @@ struct KernelContext_0
     (&kernelContext_0)->rowL_0 = &rowL_1;
     uint t_0 = local_0.x;
     uint rows_1 = max(p_1->batch_0, 1U) * p_1->heads_0 * p_1->queries_0;
-    uint _S15 = p_1->headDim_0 / 2U;
+    uint _S16 = p_1->headDim_0 / 2U;
     uint row_0 = dg_linear_group_0(group_1, p_1->rowBlocks_0);
     if(row_0 >= rows_1)
     {
         return;
     }
-    float _S16 = dg_negative_infinity_0();
+    float _S17 = dg_negative_infinity_0();
     uint s_1 = t_0;
-    float acc_0 = _S16;
+    float acc_1 = _S17;
     for(;;)
     {
         if(s_1 < ((&kernelContext_0)->p_0->splits_1))
@@ -427,56 +448,56 @@ struct KernelContext_0
         {
             break;
         }
-        float _S17 = max(acc_0, *((&kernelContext_0)->partials_0+2U * (s_1 * rows_1 + row_0)));
+        float _S18 = max(acc_1, *((&kernelContext_0)->partials_0+2U * (s_1 * rows_1 + row_0)));
         s_1 = s_1 + 128U;
-        acc_0 = _S17;
+        acc_1 = _S18;
     }
-    (*(&kernelContext_0)->red_0)[t_0] = acc_0;
+    (*(&kernelContext_0)->red_0)[t_0] = acc_1;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S18 = t_0 < 64U;
-    if(_S18)
+    bool _S19 = t_0 < 64U;
+    if(_S19)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_max_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 64U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S19 = t_0 < 32U;
-    if(_S19)
+    bool _S20 = t_0 < 32U;
+    if(_S20)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_max_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 32U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S20 = t_0 < 16U;
-    if(_S20)
+    bool _S21 = t_0 < 16U;
+    if(_S21)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_max_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 16U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S21 = t_0 < 8U;
-    if(_S21)
+    bool _S22 = t_0 < 8U;
+    if(_S22)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_max_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 8U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S22 = t_0 < 4U;
-    if(_S22)
+    bool _S23 = t_0 < 4U;
+    if(_S23)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_max_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 4U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S23 = t_0 < 2U;
-    if(_S23)
+    bool _S24 = t_0 < 2U;
+    if(_S24)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_max_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 2U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S24 = t_0 < 1U;
-    if(_S24)
+    bool _S25 = t_0 < 1U;
+    if(_S25)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_max_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 1U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    bool _S25 = t_0 == 0U;
-    if(_S25)
+    bool _S26 = t_0 == 0U;
+    if(_S26)
     {
         *(&kernelContext_0)->rowM_0 = (*(&kernelContext_0)->red_0)[int(0)];
     }
@@ -485,7 +506,7 @@ struct KernelContext_0
     float mx_0 = *(&kernelContext_0)->rowM_0;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     s_1 = t_0;
-    acc_0 = 0.0;
+    acc_1 = 0.0;
     for(;;)
     {
         if(s_1 < ((&kernelContext_0)->p_0->splits_1))
@@ -495,92 +516,92 @@ struct KernelContext_0
         {
             break;
         }
-        uint _S26 = 2U * (s_1 * rows_1 + row_0);
-        float device* _S27 = (&kernelContext_0)->partials_0+_S26;
-        float ms_0 = *_S27;
-        if((*_S27) == _S16)
+        uint _S27 = 2U * (s_1 * rows_1 + row_0);
+        float device* _S28 = (&kernelContext_0)->partials_0+_S27;
+        float ms_0 = *_S28;
+        if((*_S28) == _S17)
         {
             w_0 = 0.0;
         }
         else
         {
-            w_0 = attentionExp_0(ms_0 - mx_0);
+            w_0 = flashExp_0(ms_0 - mx_0);
         }
         (*(&kernelContext_0)->ws_0)[s_1] = w_0;
-        float _S28 = fma(*((&kernelContext_0)->partials_0+(_S26 + 1U)), w_0, acc_0);
+        float _S29 = fma(*((&kernelContext_0)->partials_0+(_S27 + 1U)), w_0, acc_1);
         s_1 = s_1 + 128U;
-        acc_0 = _S28;
+        acc_1 = _S29;
     }
-    (*(&kernelContext_0)->red_0)[t_0] = acc_0;
+    (*(&kernelContext_0)->red_0)[t_0] = acc_1;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S18)
+    if(_S19)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 64U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S19)
+    if(_S20)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 32U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S20)
+    if(_S21)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 16U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S21)
+    if(_S22)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 8U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S22)
+    if(_S23)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 4U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S23)
+    if(_S24)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 2U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S24)
+    if(_S25)
     {
         (*(&kernelContext_0)->red_0)[t_0] = dg_op_add_0((*(&kernelContext_0)->red_0)[t_0], (*(&kernelContext_0)->red_0)[t_0 + 1U]);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if(_S25)
+    if(_S26)
     {
         *(&kernelContext_0)->rowL_0 = (*(&kernelContext_0)->red_0)[int(0)];
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    float l_0 = *(&kernelContext_0)->rowL_0;
-    bool _S29;
+    float l_1 = *(&kernelContext_0)->rowL_0;
+    bool _S30;
     if(((&kernelContext_0)->p_0->writeLse_0) != 0U)
     {
-        _S29 = _S25;
+        _S30 = _S26;
     }
     else
     {
-        _S29 = false;
+        _S30 = false;
     }
-    if(_S29)
+    if(_S30)
     {
-        float device* _S30 = (&kernelContext_0)->lse_0+row_0;
-        if(l_0 == 0.0)
+        float device* _S31 = (&kernelContext_0)->lse_0+row_0;
+        if(l_1 == 0.0)
         {
-            acc_0 = _S16;
+            acc_1 = _S17;
         }
         else
         {
-            acc_0 = mx_0 + attentionLog_0(l_0);
+            acc_1 = mx_0 + attentionLog_0(l_1);
         }
-        *_S30 = acc_0;
+        *_S31 = acc_1;
     }
-    uint _S31 = attnAccBase_0((&kernelContext_0)->p_0->splits_1, rows_1);
+    uint _S32 = attnAccBase_0((&kernelContext_0)->p_0->splits_1, rows_1);
     uint pair_0 = t_0;
     for(;;)
     {
-        if(pair_0 < _S15)
+        if(pair_0 < _S16)
         {
         }
         else
@@ -602,107 +623,107 @@ struct KernelContext_0
                 break;
             }
             thread array<float2, int(8)> a_5;
-            uint _S32 = 2U * pair_0;
-            uint at_0 = _S31 + (s0_0 * rows_1 + row_0) * p_1->headDim_0 + _S32;
-            float2 _S33;
+            uint _S33 = 2U * pair_0;
+            uint at_0 = _S32 + (s0_0 * rows_1 + row_0) * p_1->headDim_0 + _S33;
+            float2 _S34;
             if(s0_0 < ((&kernelContext_0)->p_0->splits_1))
             {
-                _S33 = float2(*((&kernelContext_0)->partials_0+at_0), *((&kernelContext_0)->partials_0+(at_0 + 1U)));
-            }
-            else
-            {
-                _S33 = float2(0.0, 0.0);
-            }
-            a_5[0U] = _S33;
-            uint s_2 = s0_0 + 1U;
-            uint at_1 = _S31 + (s_2 * rows_1 + row_0) * p_1->headDim_0 + _S32;
-            float2 _S34;
-            if(s_2 < ((&kernelContext_0)->p_0->splits_1))
-            {
-                _S34 = float2(*((&kernelContext_0)->partials_0+at_1), *((&kernelContext_0)->partials_0+(at_1 + 1U)));
+                _S34 = float2(*((&kernelContext_0)->partials_0+at_0), *((&kernelContext_0)->partials_0+(at_0 + 1U)));
             }
             else
             {
                 _S34 = float2(0.0, 0.0);
             }
-            a_5[1U] = _S34;
-            uint s_3 = s0_0 + 2U;
-            uint at_2 = _S31 + (s_3 * rows_1 + row_0) * p_1->headDim_0 + _S32;
+            a_5[0U] = _S34;
+            uint s_2 = s0_0 + 1U;
+            uint at_1 = _S32 + (s_2 * rows_1 + row_0) * p_1->headDim_0 + _S33;
             float2 _S35;
-            if(s_3 < ((&kernelContext_0)->p_0->splits_1))
+            if(s_2 < ((&kernelContext_0)->p_0->splits_1))
             {
-                _S35 = float2(*((&kernelContext_0)->partials_0+at_2), *((&kernelContext_0)->partials_0+(at_2 + 1U)));
+                _S35 = float2(*((&kernelContext_0)->partials_0+at_1), *((&kernelContext_0)->partials_0+(at_1 + 1U)));
             }
             else
             {
                 _S35 = float2(0.0, 0.0);
             }
-            a_5[2U] = _S35;
-            uint s_4 = s0_0 + 3U;
-            uint at_3 = _S31 + (s_4 * rows_1 + row_0) * p_1->headDim_0 + _S32;
+            a_5[1U] = _S35;
+            uint s_3 = s0_0 + 2U;
+            uint at_2 = _S32 + (s_3 * rows_1 + row_0) * p_1->headDim_0 + _S33;
             float2 _S36;
-            if(s_4 < ((&kernelContext_0)->p_0->splits_1))
+            if(s_3 < ((&kernelContext_0)->p_0->splits_1))
             {
-                _S36 = float2(*((&kernelContext_0)->partials_0+at_3), *((&kernelContext_0)->partials_0+(at_3 + 1U)));
+                _S36 = float2(*((&kernelContext_0)->partials_0+at_2), *((&kernelContext_0)->partials_0+(at_2 + 1U)));
             }
             else
             {
                 _S36 = float2(0.0, 0.0);
             }
-            a_5[3U] = _S36;
-            uint s_5 = s0_0 + 4U;
-            uint at_4 = _S31 + (s_5 * rows_1 + row_0) * p_1->headDim_0 + _S32;
+            a_5[2U] = _S36;
+            uint s_4 = s0_0 + 3U;
+            uint at_3 = _S32 + (s_4 * rows_1 + row_0) * p_1->headDim_0 + _S33;
             float2 _S37;
-            if(s_5 < ((&kernelContext_0)->p_0->splits_1))
+            if(s_4 < ((&kernelContext_0)->p_0->splits_1))
             {
-                _S37 = float2(*((&kernelContext_0)->partials_0+at_4), *((&kernelContext_0)->partials_0+(at_4 + 1U)));
+                _S37 = float2(*((&kernelContext_0)->partials_0+at_3), *((&kernelContext_0)->partials_0+(at_3 + 1U)));
             }
             else
             {
                 _S37 = float2(0.0, 0.0);
             }
-            a_5[4U] = _S37;
-            uint s_6 = s0_0 + 5U;
-            uint at_5 = _S31 + (s_6 * rows_1 + row_0) * p_1->headDim_0 + _S32;
+            a_5[3U] = _S37;
+            uint s_5 = s0_0 + 4U;
+            uint at_4 = _S32 + (s_5 * rows_1 + row_0) * p_1->headDim_0 + _S33;
             float2 _S38;
-            if(s_6 < ((&kernelContext_0)->p_0->splits_1))
+            if(s_5 < ((&kernelContext_0)->p_0->splits_1))
             {
-                _S38 = float2(*((&kernelContext_0)->partials_0+at_5), *((&kernelContext_0)->partials_0+(at_5 + 1U)));
+                _S38 = float2(*((&kernelContext_0)->partials_0+at_4), *((&kernelContext_0)->partials_0+(at_4 + 1U)));
             }
             else
             {
                 _S38 = float2(0.0, 0.0);
             }
-            a_5[5U] = _S38;
-            uint s_7 = s0_0 + 6U;
-            uint at_6 = _S31 + (s_7 * rows_1 + row_0) * p_1->headDim_0 + _S32;
+            a_5[4U] = _S38;
+            uint s_6 = s0_0 + 5U;
+            uint at_5 = _S32 + (s_6 * rows_1 + row_0) * p_1->headDim_0 + _S33;
             float2 _S39;
-            if(s_7 < ((&kernelContext_0)->p_0->splits_1))
+            if(s_6 < ((&kernelContext_0)->p_0->splits_1))
             {
-                _S39 = float2(*((&kernelContext_0)->partials_0+at_6), *((&kernelContext_0)->partials_0+(at_6 + 1U)));
+                _S39 = float2(*((&kernelContext_0)->partials_0+at_5), *((&kernelContext_0)->partials_0+(at_5 + 1U)));
             }
             else
             {
                 _S39 = float2(0.0, 0.0);
             }
-            a_5[6U] = _S39;
-            uint s_8 = s0_0 + 7U;
-            uint at_7 = _S31 + (s_8 * rows_1 + row_0) * p_1->headDim_0 + _S32;
+            a_5[5U] = _S39;
+            uint s_7 = s0_0 + 6U;
+            uint at_6 = _S32 + (s_7 * rows_1 + row_0) * p_1->headDim_0 + _S33;
             float2 _S40;
-            if(s_8 < ((&kernelContext_0)->p_0->splits_1))
+            if(s_7 < ((&kernelContext_0)->p_0->splits_1))
             {
-                _S40 = float2(*((&kernelContext_0)->partials_0+at_7), *((&kernelContext_0)->partials_0+(at_7 + 1U)));
+                _S40 = float2(*((&kernelContext_0)->partials_0+at_6), *((&kernelContext_0)->partials_0+(at_6 + 1U)));
             }
             else
             {
                 _S40 = float2(0.0, 0.0);
             }
-            a_5[7U] = _S40;
+            a_5[6U] = _S40;
+            uint s_8 = s0_0 + 7U;
+            uint at_7 = _S32 + (s_8 * rows_1 + row_0) * p_1->headDim_0 + _S33;
+            float2 _S41;
+            if(s_8 < ((&kernelContext_0)->p_0->splits_1))
+            {
+                _S41 = float2(*((&kernelContext_0)->partials_0+at_7), *((&kernelContext_0)->partials_0+(at_7 + 1U)));
+            }
+            else
+            {
+                _S41 = float2(0.0, 0.0);
+            }
+            a_5[7U] = _S41;
             if(s0_0 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S41 = fma(a_5[0U].y, (*(&kernelContext_0)->ws_0)[s0_0], hi_2);
+                float _S42 = fma(a_5[0U].y, (*(&kernelContext_0)->ws_0)[s0_0], hi_2);
                 lo_1 = fma(a_5[0U].x, (*(&kernelContext_0)->ws_0)[s0_0], w_0);
-                hi_1 = _S41;
+                hi_1 = _S42;
             }
             else
             {
@@ -713,9 +734,9 @@ struct KernelContext_0
             float hi_3;
             if(s_2 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S42 = fma(a_5[1U].y, (*(&kernelContext_0)->ws_0)[s_2], hi_1);
+                float _S43 = fma(a_5[1U].y, (*(&kernelContext_0)->ws_0)[s_2], hi_1);
                 lo_2 = fma(a_5[1U].x, (*(&kernelContext_0)->ws_0)[s_2], lo_1);
-                hi_3 = _S42;
+                hi_3 = _S43;
             }
             else
             {
@@ -726,9 +747,9 @@ struct KernelContext_0
             float hi_4;
             if(s_3 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S43 = fma(a_5[2U].y, (*(&kernelContext_0)->ws_0)[s_3], hi_3);
+                float _S44 = fma(a_5[2U].y, (*(&kernelContext_0)->ws_0)[s_3], hi_3);
                 lo_3 = fma(a_5[2U].x, (*(&kernelContext_0)->ws_0)[s_3], lo_2);
-                hi_4 = _S43;
+                hi_4 = _S44;
             }
             else
             {
@@ -739,9 +760,9 @@ struct KernelContext_0
             float hi_5;
             if(s_4 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S44 = fma(a_5[3U].y, (*(&kernelContext_0)->ws_0)[s_4], hi_4);
+                float _S45 = fma(a_5[3U].y, (*(&kernelContext_0)->ws_0)[s_4], hi_4);
                 lo_4 = fma(a_5[3U].x, (*(&kernelContext_0)->ws_0)[s_4], lo_3);
-                hi_5 = _S44;
+                hi_5 = _S45;
             }
             else
             {
@@ -752,9 +773,9 @@ struct KernelContext_0
             float hi_6;
             if(s_5 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S45 = fma(a_5[4U].y, (*(&kernelContext_0)->ws_0)[s_5], hi_5);
+                float _S46 = fma(a_5[4U].y, (*(&kernelContext_0)->ws_0)[s_5], hi_5);
                 lo_5 = fma(a_5[4U].x, (*(&kernelContext_0)->ws_0)[s_5], lo_4);
-                hi_6 = _S45;
+                hi_6 = _S46;
             }
             else
             {
@@ -765,9 +786,9 @@ struct KernelContext_0
             float hi_7;
             if(s_6 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S46 = fma(a_5[5U].y, (*(&kernelContext_0)->ws_0)[s_6], hi_6);
+                float _S47 = fma(a_5[5U].y, (*(&kernelContext_0)->ws_0)[s_6], hi_6);
                 lo_6 = fma(a_5[5U].x, (*(&kernelContext_0)->ws_0)[s_6], lo_5);
-                hi_7 = _S46;
+                hi_7 = _S47;
             }
             else
             {
@@ -778,9 +799,9 @@ struct KernelContext_0
             float hi_8;
             if(s_7 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S47 = fma(a_5[6U].y, (*(&kernelContext_0)->ws_0)[s_7], hi_7);
+                float _S48 = fma(a_5[6U].y, (*(&kernelContext_0)->ws_0)[s_7], hi_7);
                 lo_7 = fma(a_5[6U].x, (*(&kernelContext_0)->ws_0)[s_7], lo_6);
-                hi_8 = _S47;
+                hi_8 = _S48;
             }
             else
             {
@@ -789,9 +810,9 @@ struct KernelContext_0
             }
             if(s_8 < ((&kernelContext_0)->p_0->splits_1))
             {
-                float _S48 = fma(a_5[7U].y, (*(&kernelContext_0)->ws_0)[s_8], hi_8);
+                float _S49 = fma(a_5[7U].y, (*(&kernelContext_0)->ws_0)[s_8], hi_8);
                 w_0 = fma(a_5[7U].x, (*(&kernelContext_0)->ws_0)[s_8], lo_7);
-                hi_2 = _S48;
+                hi_2 = _S49;
             }
             else
             {
@@ -800,24 +821,24 @@ struct KernelContext_0
             }
             s0_0 = s0_0 + 8U;
         }
-        bool _S49 = l_0 == 0.0;
-        if(_S49)
+        bool _S50 = l_1 == 0.0;
+        if(_S50)
         {
             lo_1 = 0.0;
         }
         else
         {
-            lo_1 = w_0 / l_0;
+            lo_1 = attentionNormalize_0(w_0, l_1);
         }
-        if(_S49)
+        if(_S50)
         {
             hi_1 = 0.0;
         }
         else
         {
-            hi_1 = hi_2 / l_0;
+            hi_1 = attentionNormalize_0(hi_2, l_1);
         }
-        *((&kernelContext_0)->o_0+(row_0 * _S15 + pair_0)) = attnPack_0(lo_1, hi_1);
+        *((&kernelContext_0)->o_0+(row_0 * _S16 + pair_0)) = attnPack_0(lo_1, hi_1);
         pair_0 = pair_0 + 128U;
     }
     return;

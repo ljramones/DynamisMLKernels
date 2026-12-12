@@ -25,7 +25,12 @@ A draft, filled in as Phase 2a lands. 0.2.0 implements contract v2, and its GitH
   - **`QuantizedGemm`:** runs C2.1 SKINNY for every pass of at most 16 rows, and TILED above. Before, reproducible mode pinned TILED at every size.
   - **The GEMM epilogue's SiLU and GELU:** they use the kit's software sigmoid and tanh (`ReproducibleMath`). The fused Q4_K up/gate kernel, whose SiLU is the device's, reports UNSUPPORTED there.
   - **`Norms`:** the mean is the sum times the host's fl(1/n), and the reciprocal square root is `Norms.fixedRsqrt` (three Newton steps with fma, within 2 ulp).
-  - **Result:** each is bit for bit with its CPU twin on Metal, MoltenVK and lavapipe. Default mode is unchanged.
+  - **`AttentionF16`'s flash and combine kernels:**
+    - their exp has C2.4's floor, 0 below −70;
+    - normalization is acc · fl(1/l), not acc / l;
+    - so reproducible-mode attention outputs change bits. `AttentionF16.reproducibleReference` is their CPU twin.
+  - **`Rope.Table.standard`** computes with `StrictMath`.
+  - **Result:** each is bit for bit with its CPU twin on Metal, MoltenVK and lavapipe. Default mode's bits are unchanged.
 
 ## Verification notes
 
