@@ -55,6 +55,15 @@ public final class Embedding implements AutoCloseable {
 
     /** Records the gather of {@code count} tokens' rows into {@code y} (row t at {@code t * ldy}). */
     public GpuCommandEncoder encode(GpuCommandEncoder encoder, GpuBuffer tokens, int count, Table tab, GpuBuffer table, GpuBuffer y, int ldy) {
+        return encode(encoder, tokens, count, tab, table, y, ldy, null);
+    }
+
+    /**
+     * {@link #encode} reporting into the next slot of this encoder's error batch, checked when it is submitted: no
+     * allocation per call, for a decode step whose input token is gathered on the device (Phase 3, 0.2.1).
+     */
+    public GpuCommandEncoder encode(GpuCommandEncoder encoder, GpuBuffer tokens, int count, Table tab, GpuBuffer table, GpuBuffer y, int ldy,
+            GpuCommandEncoder.ErrorBatch batch) {
         Checks.notNull(tab, "table");
         if (count <= 0) throw new IllegalArgumentException("count must be positive: " + count);
         if (ldy < tab.dim()) throw new IllegalArgumentException("ldy smaller than a row: " + ldy);
@@ -69,10 +78,10 @@ public final class Embedding implements AutoCloseable {
                 .u32("kind", q != null ? 2 : tab.precision() == Precision.FP32 ? 0 : 1).u32("qformat", q == null ? 0 : q.format().ordinal())
                 .u32("qblock", q == null ? 32 : q.block()).u32("qparams", q == null ? 0 : q.parameterOffset() / 4)
                 .u32("qhigh", q == null ? 0 : q.highOffset() / 4).u32("gridX", grid.gridX()).bytes();
-        try (var errors = device.allocate(KernelErrors.descriptor().withLabel("embedding-errors"))) {
-            encoder.resetErrors(errors);
+        try (var errors = batch == null ? device.allocate(KernelErrors.descriptor().withLabel("embedding-errors")) : batch.next(encoder)) {
+            if (batch == null) encoder.resetErrors(errors);
             encoder.dispatch(pipeline, Map.of(0, tokens, 1, table, 2, y, 3, errors), params, grid.groups(), "embedding");
-            encoder.checkErrors(errors);
+            if (batch == null) encoder.checkErrors(errors);
         }
         return encoder;
     }

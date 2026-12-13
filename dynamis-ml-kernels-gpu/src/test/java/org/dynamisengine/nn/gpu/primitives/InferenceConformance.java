@@ -290,6 +290,40 @@ abstract class InferenceConformance {
         }
     }
 
+    /** 0.2.1: the error-batch form gathers the same bits, allocates no error buffer, and still fails a bad token. */
+    @Test void embeddingReportsIntoTheEncodersErrorBatch() {
+        var r = new SplittableRandom(4);
+        int vocab = 300, dim = 512;
+        var q4k = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, vocab, dim);
+        byte[] bytes = q4k.quantize(values(vocab * dim, r, 1, Precision.FP32));
+        byte[] padded = java.util.Arrays.copyOf(bytes, (bytes.length + 3) & ~3);
+        var tab = Embedding.Table.quantized(q4k);
+        int[] tokens = {0, 299, 5, 17};
+        try (var emb = Embedding.create(device, Precision.FP16); var gt = buffer(padded.length); var gtok = buffer(4L * tokens.length);
+             var gy = buffer(2L * tokens.length * dim)) {
+            byte[] batched = run(e -> {
+                var batch = e.batchErrors(1);
+                e.upload(gt, padded).upload(gtok, ints(tokens));
+                emb.encode(e, gtok, tokens.length, tab, gt, gy, dim, batch);
+                assertFalse(device.memoryByLabel().containsKey("embedding-errors"), "no error buffer of its own");
+                return e.download(gy);
+            });
+            byte[] plain = run(e -> {
+                e.upload(gt, padded).upload(gtok, ints(tokens));
+                emb.encode(e, gtok, tokens.length, tab, gt, gy, dim);
+                return e.download(gy);
+            });
+            assertArrayEquals(plain, batched);
+            var ex = assertThrows(ComputeException.class, () -> run(e -> {
+                var batch = e.batchErrors(1);
+                e.upload(gtok, ints(new int[] {vocab}));
+                emb.encode(e, gtok, 1, tab, gt, gy, dim, batch);
+                return e.download(gtok);
+            }));
+            assertEquals(ComputeException.Code.KERNEL_ERROR, ex.code());
+        }
+    }
+
     /**
      * Fast exact mode (contract v2 C2.8): RMS norm in reproducible mode, the mean as the sum times the host's fl(1/n) and
      * the reciprocal square root Norms.fixedRsqrt, equals its CPU twin bit for bit at the 8B width, on every backend.
