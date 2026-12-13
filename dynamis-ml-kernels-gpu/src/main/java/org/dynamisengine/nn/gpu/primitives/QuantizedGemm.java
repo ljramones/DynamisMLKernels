@@ -371,6 +371,49 @@ public final class QuantizedGemm implements AutoCloseable {
         return encoder.dispatch(pipeline, bindings, NO_PARAMETERS, packedGroups(KV_SHAPE, threads), q6 ? "qgemm.skinny.q6k.kv" : "qgemm.skinny.q4k.kv");
     }
 
+    /** The 8B shapes of the single-row q|k|v dispatch (Phase 3): q 4096 x 4096, k and v 1024 x 4096. */
+    static final QuantizedMatrix QKV_Q = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 4096, 4096);
+    static final QuantizedMatrix QKV_K = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 1024, 4096);
+
+    /** Whether {@link #encodePackedQkv} runs here: the packed single-row route (native M4 Max Metal, FP16 in and out). */
+    public boolean supportsPackedQkv() { return packedSingle; }
+
+    /**
+     * Phase 3 (the maintainer, 2026-12-13): the single-row q, k and v projections of the 8B shapes in one dispatch, q and k
+     * Q4_K, v Q4_K or Q6_K as the checkpoint stores it. Output: 6,144 FP16 values, q's 4096, then k's 1024, then v's 1024.
+     * Every row keeps the SKINNY order (contract v2 C2.1), so the bits equal the three separate SKINNY dispatches; each
+     * thread reads an activation unit once for 4 rows. Requires {@link #supportsPackedQkv}; A and the packed weights on
+     * 16 bytes, the output on 2.
+     */
+    public GpuCommandEncoder encodePackedQkv(GpuCommandEncoder encoder, GpuBuffer a, QuantizedMatrix q, GpuBuffer qPacked,
+            QuantizedMatrix k, GpuBuffer kPacked, QuantizedMatrix v, GpuBuffer vPacked, GpuBuffer out) {
+        if (!packedSingle) throw new ComputeException(ComputeException.Code.UNSUPPORTED, "the single-row q|k|v dispatch needs the packed-projection route");
+        if (!QKV_Q.equals(q) || !QKV_K.equals(k) || v.rows() != 1024 || v.cols() != 4096
+                || (v.format() != QuantizedMatrix.Format.Q4K && v.format() != QuantizedMatrix.Format.Q6K))
+            throw new IllegalArgumentException("q|k|v shapes: q " + q + ", k " + k + ", v " + v);
+        Checks.range(a, 0, 4096, 2, "A");
+        Checks.range(qPacked, 0, q.bytes() / 4, 4, "q weights");
+        Checks.range(kPacked, 0, k.bytes() / 4, 4, "k weights");
+        Checks.range(vPacked, 0, v.bytes() / 4, 4, "v weights");
+        Checks.range(out, 0, 6144, 2, "output");
+        if (a.offset() % 16 != 0 || qPacked.offset() % 16 != 0 || kPacked.offset() % 16 != 0 || vPacked.offset() % 16 != 0 || out.offset() % 2 != 0)
+            throw new IllegalArgumentException("A and the weights must start on 16 bytes, the output on 2");
+        boolean q6 = v.format() == QuantizedMatrix.Format.Q6K;
+        String kernel = q6 ? "gemm_qkv_single_q6v" : "gemm_qkv_single_q4v";
+        var pipeline = pipelines.computeIfAbsent(kernel, name -> {
+            var library = GemmF16.KERNELS;
+            var slots = List.of(new BindingLayout.BufferBinding(0, Access.READ, 2L * 4096), new BindingLayout.BufferBinding(1, Access.READ, q.bytes()),
+                    new BindingLayout.BufferBinding(2, Access.READ, k.bytes()), new BindingLayout.BufferBinding(3, Access.READ, v.bytes()),
+                    new BindingLayout.BufferBinding(4, Access.WRITE, 2L * 6144));
+            return device.pipeline(new PipelineDescriptor(library.bundle(name), library.entryPoint(name), new BindingLayout(slots, 0),
+                    library.localSize(name), Map.of(), types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE),
+                    PrimitiveReplayBounds.fixed(16, 16, 16, 16, 2)));
+        });
+        // 64-thread groups of 16 rows (4 lane sets of 16 threads, 4 rows each)
+        return encoder.dispatch(pipeline, Map.of(0, a, 1, qPacked, 2, kPacked, 3, vPacked, 4, out), NO_PARAMETERS, new Dimensions(6144 / 16, 1, 1),
+                q6 ? "qgemm.qkv.q6v" : "qgemm.qkv.q4v");
+    }
+
     private GpuComputePipeline fixedPipeline(String kernel, QuantizedMatrix w, boolean residual) {
         var specialization = mapping(threads);
         return pipelines.computeIfAbsent(kernel, name -> {
