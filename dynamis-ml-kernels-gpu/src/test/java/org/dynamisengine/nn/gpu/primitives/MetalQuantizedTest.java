@@ -116,6 +116,69 @@ class MetalQuantizedTest extends QuantizedConformance {
         }
     }
 
+    /**
+     * Phase 3: the single-row q|k|v dispatch equals the three SKINNY dispatches byte for byte, and the CPU reference
+     * (C2.1), with v in Q4_K and in Q6_K, in default and reproducible (fast exact) mode.
+     */
+    @Test void packedQkvMatchesTheThreeSkinnyDispatches() {
+        Assumptions.assumeTrue("Apple M4 Max".equals(device.adapter().name()) && device.adapter().coreCount() == 40);
+        var rng = new SplittableRandom(1700420);
+        var skinny = QuantizedGemm.Algorithm.SKINNY;
+        var input = GemmF16.Input.FP16;
+        var qShape = GemmF16.Shape.ofTransposedB(1, 4096, 4096, 1, 0);
+        var kvShape = GemmF16.Shape.ofTransposedB(1, 1024, 4096, 1, 0);
+        short[] x = activations(input, 4096, rng);
+        x[0] = 0; x[1] = (short) 0x8000; x[2] = 1;
+        try (var auto = QuantizedGemm.createForFixedDispatches(device, input, Precision.FP16);
+             var exact = new KitOptions(true, false).call(() -> QuantizedGemm.createForFixedDispatches(device, input, Precision.FP16));
+             var stock = QuantizedGemm.create(device, skinny, input, Precision.FP16)) {
+            assertTrue(auto.supportsPackedQkv());
+            for (var vFormat : List.of(QuantizedMatrix.Format.Q4K, QuantizedMatrix.Format.Q6K)) {
+                var q = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 4096, 4096);
+                var k = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 1024, 4096);
+                var v = new QuantizedMatrix(vFormat, 256, 1024, 4096);
+                byte[] qp = q.quantize(QuantizedMatrixTest.random(4096 * 4096, rng, 0.125));
+                byte[] kp = k.quantize(QuantizedMatrixTest.random(1024 * 4096, rng, 0.125));
+                byte[] vp = v.quantize(QuantizedMatrixTest.random(1024 * 4096, rng, 0.125));
+                if (vFormat == QuantizedMatrix.Format.Q6K) {
+                    for (int i = Math.toIntExact(v.parameterOffset()); i < vp.length; i += 20)
+                        vp[i + 4] = -101;
+                }
+                short[] eq = new short[4096], ek = new short[1024], ev = new short[1024];
+                QuantizedGemm.referenceF16(skinny, GemmF16.Elements.fp16(x), q, qp, eq, qShape, GemmF16.Epilogue.NONE, null, null, null);
+                QuantizedGemm.referenceF16(skinny, GemmF16.Elements.fp16(x), k, kp, ek, kvShape, GemmF16.Epilogue.NONE, null, null, null);
+                QuantizedGemm.referenceF16(skinny, GemmF16.Elements.fp16(x), v, vp, ev, kvShape, GemmF16.Epilogue.NONE, null, null, null);
+                short[] expected = new short[6144];
+                System.arraycopy(eq, 0, expected, 0, 4096);
+                System.arraycopy(ek, 0, expected, 4096, 1024);
+                System.arraycopy(ev, 0, expected, 5120, 1024);
+                try (var a = buffer(2L * 4096); var qw = buffer(q.bytes()); var kw = buffer(k.bytes()); var vw = buffer(v.bytes());
+                     var fused = buffer(2L * 6144); var fusedExact = buffer(2L * 6144); var separate = buffer(2L * 6144);
+                     var sq = separate.slice(0, 2L * 4096); var sk = separate.slice(2L * 4096, 2L * 1024); var sv = separate.slice(2L * 5120, 2L * 1024);
+                     var e = device.encoder()) {
+                    e.profile().upload(a, halfBytes(x)).upload(qw, qp).upload(kw, kp).upload(vw, vp);
+                    auto.encodePackedQkv(e, a, q, qw, k, kw, v, vw, fused);
+                    exact.encodePackedQkv(e, a, q, qw, k, kw, v, vw, fusedExact);
+                    stock.encode(e, a, q, qw, sq, qShape);
+                    stock.encode(e, a, k, kw, sk, kvShape);
+                    stock.encode(e, a, v, vw, sv, kvShape);
+                    var f = e.download(fused);
+                    var fx = e.download(fusedExact);
+                    var sep = e.download(separate);
+                    String label = vFormat == QuantizedMatrix.Format.Q4K ? "qgemm.qkv.q4v" : "qgemm.qkv.q6v";
+                    try (var sub = device.queue().submit(e)) {
+                        assertTrue(sub.await(WAIT));
+                        assertEquals(List.of(label, label, "qgemm.skinny", "qgemm.skinny", "qgemm.skinny"),
+                                sub.dispatchTimings().stream().map(DispatchTiming::label).toList());
+                    }
+                    assertArrayEquals(halfBytes(expected), f.bytes(), vFormat + ": fused against the CPU reference");
+                    assertArrayEquals(sep.bytes(), f.bytes(), vFormat + ": fused against the three SKINNY dispatches");
+                    assertArrayEquals(f.bytes(), fx.bytes(), vFormat + ": reproducible mode");
+                }
+            }
+        }
+    }
+
     /** In every thread mapping the device has. */
     @Test void ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFences() { forEachMapping(this::ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFencesInMapping); }
 
