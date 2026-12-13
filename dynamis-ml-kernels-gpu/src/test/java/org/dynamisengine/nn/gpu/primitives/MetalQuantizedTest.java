@@ -179,6 +179,55 @@ class MetalQuantizedTest extends QuantizedConformance {
         }
     }
 
+    /**
+     * Phase 3 (design note 3a): the q|k|v dispatch with the attention norm folded in equals the norm kernel followed by
+     * the three SKINNY dispatches, byte for byte, v in Q4_K and in Q6_K, in default and reproducible (fast exact) mode.
+     */
+    @Test void packedQkvNormMatchesNormThenTheThreeSkinnyDispatches() throws Exception {
+        Assumptions.assumeTrue("Apple M4 Max".equals(device.adapter().name()) && device.adapter().coreCount() == 40);
+        var rng = new SplittableRandom(1700421);
+        var input = GemmF16.Input.FP16;
+        var qShape = GemmF16.Shape.ofTransposedB(1, 4096, 4096, 1, 0);
+        var kvShape = GemmF16.Shape.ofTransposedB(1, 1024, 4096, 1, 0);
+        float eps = 1e-5f;
+        short[] x = activations(input, 4096, rng);
+        float[] nw = new float[4096];
+        for (int i = 0; i < nw.length; i++) nw[i] = (float) (0.5 + rng.nextDouble());
+        var nwBytes = ByteBuffer.allocate(4 * 4096).order(ByteOrder.LITTLE_ENDIAN);
+        for (float f : nw) nwBytes.putFloat(f);
+        for (boolean reproducible : new boolean[] {false, true}) {
+            var options = new KitOptions(reproducible, false);
+            try (var gemm = options.call(() -> QuantizedGemm.createForFixedDispatches(device, input, Precision.FP16));
+                 var norms = options.call(() -> Norms.create(device, Precision.FP16, Precision.FP16));
+                 var stock = options.call(() -> QuantizedGemm.create(device, QuantizedGemm.Algorithm.SKINNY, input, Precision.FP16))) {
+                for (var vFormat : List.of(QuantizedMatrix.Format.Q4K, QuantizedMatrix.Format.Q6K)) {
+                    var q = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 4096, 4096);
+                    var k = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 1024, 4096);
+                    var v = new QuantizedMatrix(vFormat, 256, 1024, 4096);
+                    byte[] qp = q.quantize(QuantizedMatrixTest.random(4096 * 4096, rng, 0.125));
+                    byte[] kp = k.quantize(QuantizedMatrixTest.random(1024 * 4096, rng, 0.125));
+                    byte[] vp = v.quantize(QuantizedMatrixTest.random(1024 * 4096, rng, 0.125));
+                    try (var a = buffer(2L * 4096); var w = buffer(4L * 4096); var y = buffer(2L * 4096);
+                         var qw = buffer(q.bytes()); var kw = buffer(k.bytes()); var vw = buffer(v.bytes());
+                         var fused = buffer(2L * 6144); var separate = buffer(2L * 6144);
+                         var sq = separate.slice(0, 2L * 4096); var sk = separate.slice(2L * 4096, 2L * 1024); var sv = separate.slice(2L * 5120, 2L * 1024);
+                         var e = device.encoder()) {
+                        e.profile().upload(a, halfBytes(x)).upload(w, nwBytes.array()).upload(qw, qp).upload(kw, kp).upload(vw, vp);
+                        gemm.encodePackedQkvNorm(e, a, w, eps, q, qw, k, kw, v, vw, fused);
+                        norms.encode(e, Norms.Kind.RMS, a, null, null, w, null, y, Norms.Shape.of(1, 4096, eps));
+                        stock.encode(e, y, q, qw, sq, qShape);
+                        stock.encode(e, y, k, kw, sk, kvShape);
+                        stock.encode(e, y, v, vw, sv, kvShape);
+                        var f = e.download(fused);
+                        var sep = e.download(separate);
+                        try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                        assertArrayEquals(sep.bytes(), f.bytes(), vFormat + (reproducible ? " reproducible" : " default") + ": norm prologue against norm + SKINNY");
+                    }
+                }
+            }
+        }
+    }
+
     /** In every thread mapping the device has. */
     @Test void ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFences() { forEachMapping(this::ordinaryAutoRecordingCanRebindQ6WeightsAndUpdateParametersGroupsAndFencesInMapping); }
 
