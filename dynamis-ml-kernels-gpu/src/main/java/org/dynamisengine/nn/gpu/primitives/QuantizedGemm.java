@@ -414,6 +414,36 @@ public final class QuantizedGemm implements AutoCloseable {
                 q6 ? "qgemm.qkv.q6v" : "qgemm.qkv.q4v");
     }
 
+    /**
+     * Phase 3 (design note section 3a): {@link #encodePackedQkv} with the attention RMS norm folded in. {@code x} is the
+     * residual row (FP16, 4096), {@code normWeights} the norm's FP32 weights. Every group recomputes the norm exactly as
+     * {@link Norms} does for one row (its 256-partial tree, its mean and rsqrt or fixed rsqrt in reproducible mode, its
+     * FP16 rounding), so the q|k|v bits equal norm then the three SKINNY projections.
+     */
+    public GpuCommandEncoder encodePackedQkvNorm(GpuCommandEncoder encoder, GpuBuffer x, GpuBuffer normWeights, float eps,
+            QuantizedMatrix q, GpuBuffer qPacked, QuantizedMatrix k, GpuBuffer kPacked, QuantizedMatrix v, GpuBuffer vPacked, GpuBuffer out) {
+        if (!packedSingle) throw new ComputeException(ComputeException.Code.UNSUPPORTED, "the single-row q|k|v dispatch needs the packed-projection route");
+        if (!QKV_Q.equals(q) || !QKV_K.equals(k) || v.rows() != 1024 || v.cols() != 4096
+                || (v.format() != QuantizedMatrix.Format.Q4K && v.format() != QuantizedMatrix.Format.Q6K))
+            throw new IllegalArgumentException("q|k|v shapes: q " + q + ", k " + k + ", v " + v);
+        Checks.range(x, 0, 4096, 2, "x");
+        Checks.range(normWeights, 0, 4096, 4, "norm weights");
+        Checks.range(qPacked, 0, q.bytes() / 4, 4, "q weights");
+        Checks.range(kPacked, 0, k.bytes() / 4, 4, "k weights");
+        Checks.range(vPacked, 0, v.bytes() / 4, 4, "v weights");
+        Checks.range(out, 0, 6144, 2, "output");
+        if (x.offset() % 16 != 0 || qPacked.offset() % 16 != 0 || kPacked.offset() % 16 != 0 || vPacked.offset() % 16 != 0
+                || normWeights.offset() % 4 != 0 || out.offset() % 2 != 0)
+            throw new IllegalArgumentException("x and the weights must start on 16 bytes, the norm weights on 4, the output on 2");
+        String kernel = v.format() == QuantizedMatrix.Format.Q6K ? "gemm_qkv_norm_single_q6v" : "gemm_qkv_norm_single_q4v";
+        var pipeline = pipelines.computeIfAbsent(kernel, name -> device.pipeline(GemmF16.KERNELS.pipeline(name,
+                List.of(Access.READ, Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ), types(input, output),
+                Set.of(GpuCapabilities.SUBGROUP_SHUFFLE), reproducible ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of())));
+        byte[] params = ParameterLayout.of(GemmF16.KERNELS, kernel).block().f32("eps", eps).f32("invN", 1f / 4096).bytes();
+        return encoder.dispatch(pipeline, Map.of(0, x, 1, qPacked, 2, kPacked, 3, vPacked, 4, out, 5, normWeights), params,
+                new Dimensions(6144 / 16, 1, 1), v.format() == QuantizedMatrix.Format.Q6K ? "qgemm.qkvnorm.q6v" : "qgemm.qkvnorm.q4v");
+    }
+
     private GpuComputePipeline fixedPipeline(String kernel, QuantizedMatrix w, boolean residual) {
         var specialization = mapping(threads);
         return pipelines.computeIfAbsent(kernel, name -> {
