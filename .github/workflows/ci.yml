@@ -18,6 +18,18 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      # Third-party dependencies and plugins from Maven Central, cached so a run doesn't depend on Central's rate limits
+      # (HTTP 429 on GitHub's shared runners, 2026-12-12). The Dynamis bundles are excluded: install-bundles.sh installs
+      # them by SHA-256 on every run.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/m2
+            !${{ runner.temp }}/m2/org/dynamisengine
+          key: m2-central-${{ runner.os }}-${{ matrix.profile }}-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            m2-central-${{ runner.os }}-${{ matrix.profile }}-
+            m2-central-${{ runner.os }}-
       - name: Install the verified Dynamis release bundles
         run: MAVEN_REPOSITORY="$RUNNER_TEMP/m2" bash .github/scripts/install-bundles.sh
       - name: Verify

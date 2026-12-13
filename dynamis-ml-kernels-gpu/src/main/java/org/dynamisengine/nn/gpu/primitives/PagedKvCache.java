@@ -42,6 +42,13 @@ import java.util.Set;
  * reclaimed by {@link Sequence#close()}. What recomputing them would cost depends on the model and the hardware, so
  * the serving layer's cost model derives it from these facts.
  * <p>
+ * <b>Growth</b> (Phase 2b, amendment C, 2026-12-12). {@link #grow} enlarges every layer's pools to more pages by
+ * reallocating each pool and copying it, byte for byte, one pool at a time, so the extra memory at any moment is one
+ * pool. Page indices, page tables and sequences are unchanged, and attention reads the same bytes at the same
+ * addresses, so no kernel changes and the results keep their bits. The pools are new buffers afterwards:
+ * {@link #poolGeneration()} counts growths, and anything that bound the old pools (a recorded step) is stale once it
+ * changes. Growth policy (when, by how much) is the caller's; geometric growth keeps it rare.
+ * <p>
  * Methods are thread-safe (synchronized); the GPU work they record must be submitted in the order recorded.
  */
 public final class PagedKvCache implements AutoCloseable {
@@ -121,9 +128,10 @@ public final class PagedKvCache implements AutoCloseable {
     }
 
     private final GpuDevice device;
-    private final Config config;
+    private Config config;
     private final GpuBuffer[] keys, values;
-    private final int[] refs;
+    private int[] refs;
+    private long poolGeneration;
     private final ArrayDeque<Integer> freePages = new ArrayDeque<>();
     private final Map<Sequence, Boolean> sequences = new IdentityHashMap<>();
     private final PipelineSet pipelines;
@@ -131,6 +139,8 @@ public final class PagedKvCache implements AutoCloseable {
     // A page list serves every layer. Only the GPU owner thread releases or replaces its buffer.
     private Sequence tableSequence;
     private GpuBuffer pageTable;
+    /** The pages pageTable holds for tableSequence, in order. */
+    private int[] tablePages = new int[0];
     // Batched decode (1.11.1): the last batch's table, valid while no sequence's tokens or pages have changed.
     private long version;
     private List<Sequence> batchSequences = List.of();
@@ -162,7 +172,11 @@ public final class PagedKvCache implements AutoCloseable {
     }
 
     private GpuBuffer pool(String label) {
-        return device.allocate(new BufferDescriptor(config.poolBytes(),
+        return pool(config.poolBytes(), label);
+    }
+
+    private GpuBuffer pool(long bytes, String label) {
+        return device.allocate(new BufferDescriptor(bytes,
                 EnumSet.of(BufferUsage.STORAGE, BufferUsage.TRANSFER_SOURCE, BufferUsage.TRANSFER_DESTINATION), Placement.PRIVATE).withLabel(label));
     }
 
@@ -171,12 +185,83 @@ public final class PagedKvCache implements AutoCloseable {
         return new PagedKvCache(Checks.notNull(device, "device"), Checks.notNull(config, "config"));
     }
 
-    /** Its dimensions. */
-    public Config config() { return config; }
-    /** Layer {@code layer}'s K pool: {@code pages x [kvHeads][pageSize][headDim]} FP16. */
-    public GpuBuffer keys(int layer) { return keys[layerIndex(layer)]; }
-    /** Layer {@code layer}'s V pool. */
-    public GpuBuffer values(int layer) { return values[layerIndex(layer)]; }
+    /** Its dimensions; {@link Config#pages()} grows with {@link #grow}. */
+    public synchronized Config config() { return config; }
+    /** Layer {@code layer}'s K pool: {@code pages x [kvHeads][pageSize][headDim]} FP16. A new buffer after {@link #grow}. */
+    public synchronized GpuBuffer keys(int layer) { return keys[layerIndex(layer)]; }
+    /** Layer {@code layer}'s V pool. A new buffer after {@link #grow}. */
+    public synchronized GpuBuffer values(int layer) { return values[layerIndex(layer)]; }
+
+    /** How many times {@link #grow} has replaced the pools: work recorded against older pools is stale. */
+    public synchronized long poolGeneration() { return poolGeneration; }
+
+    /**
+     * Refuses work recorded against older pools: throws {@link IllegalStateException} unless {@code generation}, the
+     * {@link #poolGeneration()} read when the work was recorded, is the current one. A replayer calls it before every
+     * replay and re-records when it throws, so a recording is never replayed against a pool that growth replaced.
+     */
+    public synchronized void requireCurrent(long generation) {
+        if (generation != poolGeneration)
+            throw new IllegalStateException("recorded against KV pool generation " + generation + ", but the pools have grown since (now "
+                    + poolGeneration + "): re-record");
+    }
+
+    /**
+     * Enlarges every layer's K and V pools to {@code pages} pages (amendment C): each pool is reallocated and its bytes
+     * copied, then the old one released, one pool at a time, each copy submitted and awaited before the next pool is
+     * allocated. So the extra memory at any moment is one pool, and the copies come after all GPU work submitted before.
+     * Call it between steps, with this cache's recorded work submitted. Page indices and sequences don't change; the new
+     * pages are free. Throws {@link ComputeException.Code#RESOURCE_EXHAUSTED} if a pool would exceed the device's buffer or
+     * storage-binding limit, or an allocation fails; pools already grown stay grown and a later call finishes the rest.
+     *
+     * @return the time spent, for the caller's pause accounting
+     */
+    public synchronized java.time.Duration grow(int pages) {
+        open();
+        if (pages < config.pages()) throw new IllegalArgumentException("pages can only grow: " + pages + " < " + config.pages());
+        long started = System.nanoTime();
+        if (pages == config.pages()) return java.time.Duration.ZERO;
+        var grown = new Config(config.layers(), config.kvHeads(), config.headDim(), config.pageSize(), pages);
+        var caps = device.capabilities();
+        long limit = Math.min(caps.maxBufferBytes(), caps.maxStorageRange());
+        if (grown.poolBytes() > limit)
+            throw new ComputeException(ComputeException.Code.RESOURCE_EXHAUSTED,
+                    "a pool of " + pages + " pages is " + grown.poolBytes() + " bytes, above the device's limit of " + limit);
+        long used = config.poolBytes();
+        for (int l = 0; l < config.layers(); l++) {
+            keys[l] = regrow(keys[l], used, grown.poolBytes(), "kv-keys-" + l);
+            values[l] = regrow(values[l], used, grown.poolBytes(), "kv-values-" + l);
+        }
+        int before = config.pages();
+        refs = java.util.Arrays.copyOf(refs, pages);
+        for (int i = before; i < pages; i++) freePages.add(i);
+        config = grown;
+        poolGeneration++;
+        version++;
+        return java.time.Duration.ofNanos(System.nanoTime() - started);
+    }
+
+    /** One pool, at least {@code bytes}, holding {@code old}'s first {@code used} bytes; {@code old} itself if large enough. */
+    private GpuBuffer regrow(GpuBuffer old, long used, long bytes, String label) {
+        if (old.descriptor().bytes() >= bytes) return old;   // grown by an earlier, interrupted call
+        var fresh = pool(bytes, label);
+        try (var e = device.encoder()) {
+            try (var src = old.slice(0, used); var dst = fresh.slice(0, used)) {
+                e.copy(src, dst);
+            }
+            try (var submission = device.queue().submit(e)) {
+                if (!submission.await(GROW_WAIT))
+                    throw new ComputeException(ComputeException.Code.TIMEOUT, "copying a KV pool took over " + GROW_WAIT);
+            }
+        } catch (RuntimeException failure) {
+            fresh.close();
+            throw failure;
+        }
+        old.close();
+        return fresh;
+    }
+
+    private static final java.time.Duration GROW_WAIT = java.time.Duration.ofSeconds(60);
 
     /** A new, empty, pinned sequence. */
     public synchronized Sequence newSequence() {
@@ -190,7 +275,9 @@ public final class PagedKvCache implements AutoCloseable {
     public synchronized Sequence fork(Sequence s) {
         live(s);
         var f = newSequence();
-        for (int page : s.pages) { refs[page]++; f.pages.add(page); }
+        // only the pages holding written positions: pages admitted past them stay s's (see admit)
+        int written = Math.ceilDiv(s.tokens, config.pageSize());
+        for (int i = 0; i < written; i++) { int page = s.pages.get(i); refs[page]++; f.pages.add(page); }
         f.tokens = s.tokens;
         return f;
     }
@@ -212,16 +299,53 @@ public final class PagedKvCache implements AutoCloseable {
      * {@code encoder}. Throws {@link ComputeException.Code#RESOURCE_EXHAUSTED} if the pool has too few free pages (nothing
      * changes then).
      */
+    /**
+     * How many free pages {@link #reserve}{@code (encoder, s, tokens)} would take now: new pages for the tokens, plus one
+     * when the sequence's partial last page is shared (copied on write). A grower compares the sum over a pass's
+     * sequences with {@link Stats#free()} before reserving (Phase 2b, amendment C).
+     */
+    public synchronized int pagesNeeded(Sequence s, int tokens) {
+        live(s);
+        if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
+        int ps = config.pageSize();
+        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.get(s.tokens / ps)] > 1;
+        return Math.max(0, Math.ceilDiv(Math.addExact(s.tokens, tokens), ps) - s.pages.size()) + (cow ? 1 : 0);
+    }
+
+    /**
+     * Admission (Phase 2b): gives {@code s} the pages for {@code tokens} more positions, without writing KV or advancing
+     * {@link Sequence#tokens()}. Later {@link #reserve}s up to that length take no pages, so a serving layer can promise a
+     * request its KV before running it. Throws {@link ComputeException.Code#RESOURCE_EXHAUSTED}, changing nothing, if
+     * the pool has too few free pages. Admitted pages are released by {@link #truncate} and {@link Sequence#close()},
+     * and are never shared by {@link #fork}.
+     */
+    public synchronized void admit(Sequence s, int tokens) {
+        live(s);
+        if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
+        int want = Math.ceilDiv(Math.addExact(s.tokens, tokens), config.pageSize());
+        int need = want - s.pages.size();
+        if (need <= 0) return;
+        requireFreePages(need);
+        while (s.pages.size() < want) {
+            int page = freePages.poll();
+            refs[page] = 1;
+            s.pages.add(page);
+        }
+        version++;
+    }
+
     public synchronized GpuCommandEncoder reserve(GpuCommandEncoder encoder, Sequence s, int tokens) {
         live(s);
         if (tokens < 0) throw new IllegalArgumentException("tokens must not be negative: " + tokens);
         int ps = config.pageSize();
-        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.getLast()] > 1;
+        // the partly filled page by index: admitted pages may follow it (admit)
+        int partial = s.tokens / ps;
+        boolean cow = s.tokens % ps != 0 && tokens > 0 && refs[s.pages.get(partial)] > 1;
         int newTokens = Math.addExact(s.tokens, tokens);
-        int need = Math.ceilDiv(newTokens, ps) - s.pages.size() + (cow ? 1 : 0);
+        int need = Math.max(0, Math.ceilDiv(newTokens, ps) - s.pages.size()) + (cow ? 1 : 0);
         requireFreePages(need);
-        if (cow) detachSharedPages(encoder, s, s.pages.size() - 1, s.pages.size());
-        if (need > 0 && s == tableSequence) tableSequence = null;
+        if (cow) detachSharedPages(encoder, s, partial, partial + 1);
+        // pages only appended: table() extends tableSequence's table in place (entries already written don't change)
         while (s.pages.size() < Math.ceilDiv(newTokens, ps)) {
             int page = freePages.poll();
             refs[page] = 1;
@@ -366,11 +490,25 @@ public final class PagedKvCache implements AutoCloseable {
         return batchTable.slice(0, batchTable.bytes());
     }
 
-    /** A retained view of the immutable table. Recorded bindings keep their snapshot across page changes. */
+    /**
+     * A retained view of the sequence's page table. Entries, once written, never change in a buffer: when pages are only
+     * appended (decode), the new entries are written in place after the old ones, so a recorded binding still reads the
+     * pages it was recorded with (it reads only as many as its token count covers), and steady-state decode allocates
+     * nothing (Phase 2b). A changed entry (a copy-on-write detach, a truncation) or another sequence gets a new buffer,
+     * sized for the pool's pages so later appends fit.
+     */
     synchronized GpuBuffer table(Sequence s) {
         live(s);
-        if (s != tableSequence) {
-            long bytes = Math.max(16, 4L * s.pages.size());
+        if (s == tableSequence && appendable(s)) {
+            if (tablePages.length != s.pages.size()) {
+                try (var mapping = pageTable.map(Access.WRITE)) {
+                    var words = mapping.bytes().asIntBuffer();
+                    for (int page : s.pages) words.put(page);   // the same values for the entries already there
+                }
+                tablePages = s.pages.stream().mapToInt(Integer::intValue).toArray();
+            }
+        } else {
+            long bytes = Math.max(16, 4L * Math.max(s.pages.size(), config.pages()));
             var next = device.allocate(new BufferDescriptor(bytes, EnumSet.of(BufferUsage.STORAGE, BufferUsage.MAP_WRITE),
                     Placement.SHARED).withLabel("kv-page-table"));
             try (var mapping = next.map(Access.WRITE)) {
@@ -383,8 +521,16 @@ public final class PagedKvCache implements AutoCloseable {
             if (pageTable != null) pageTable.close();
             pageTable = next;
             tableSequence = s;
+            tablePages = s.pages.stream().mapToInt(Integer::intValue).toArray();
         }
         return pageTable.slice(0, pageTable.bytes());
+    }
+
+    /** Whether tableSequence's table can take s's pages in place: its entries are a prefix of them, and they fit. */
+    private boolean appendable(Sequence s) {
+        if (pageTable == null || pageTable.bytes() < 4L * s.pages.size() || tablePages.length > s.pages.size()) return false;
+        for (int i = 0; i < tablePages.length; i++) if (tablePages[i] != s.pages.get(i)) return false;
+        return true;
     }
 
     /** The pool's state now (no GPU sync). */
