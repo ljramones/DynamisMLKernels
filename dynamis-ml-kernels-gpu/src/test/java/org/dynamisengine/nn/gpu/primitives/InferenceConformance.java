@@ -300,7 +300,7 @@ abstract class InferenceConformance {
         var tab = Embedding.Table.quantized(q4k);
         int[] tokens = {0, 299, 5, 17};
         try (var emb = Embedding.create(device, Precision.FP16); var gt = buffer(padded.length); var gtok = buffer(4L * tokens.length);
-             var gy = buffer(2L * tokens.length * dim)) {
+             var gy = buffer(2L * tokens.length * dim); var gbad = buffer(4)) {
             byte[] batched = run(e -> {
                 var batch = e.batchErrors(1);
                 e.upload(gt, padded).upload(gtok, ints(tokens));
@@ -316,11 +316,11 @@ abstract class InferenceConformance {
             assertArrayEquals(plain, batched);
             var ex = assertThrows(ComputeException.class, () -> run(e -> {
                 var batch = e.batchErrors(1);
-                e.upload(gtok, ints(new int[] {vocab}));
-                emb.encode(e, gtok, 1, tab, gt, gy, dim, batch);
-                return e.download(gtok);
+                e.upload(gbad, ints(new int[] {vocab}));
+                emb.encode(e, gbad, 1, tab, gt, gy, dim, batch);
+                return e.download(gbad);
             }));
-            assertEquals(ComputeException.Code.KERNEL_ERROR, ex.code());
+            assertEquals(ComputeException.Code.KERNEL_ERROR, ex.code(), ex.getMessage());
         }
     }
 
