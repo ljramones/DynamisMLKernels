@@ -46,8 +46,8 @@ Contract v2 fixes the summation orders of the inference kernels, so outputs depe
 | C2.4 Decode attention | 1–16 query rows: partition size fixed per key-count range (never the device or row count): 32 · NSG key streams, with NSG = 1 up to 2,048 keys, 2 up to 4,096 and 4 above (`DecodeAttention.subStreams`). Keys as the outer loop, online softmax in key-batch order, software exp (0 below −70), a fixed merge tree. | `DecodeAttention` |
 | C2.5 Prefill attention | Default mode: MLX's steel attention with safe math, contraction off and the precise exp2, repeatable on a device (a recorded device-order exception, D1). Fast exact mode runs the fixed-order flash instead (C2.8). | `PrefillAttention` |
 | C2.6 Prefill contract | The same input with the same chunking gives the same KV bits. | engine test |
-| C2.7 Sampler | Gumbel-max keyed on (seed, absolute position, token id), software exp and log, sums left to right over the sorted candidates; top-p without top-k over the 1,024 most likely tokens. Masks and bias apply to the raw logits before scaling by 1/T (l' = fl(l + bias), then −∞ where masked; Phase 2b implements them). | `Sampler` |
-| C2.8 Fast exact mode | In reproducible mode: C2.1 SKINNY to 16 rows and TILED above, software SiLU/GELU epilogues, fixed norms (`fixedRsqrt`), C2.4, the fixed-order flash and combine for prompts, C2.7. The same bits on Metal, MoltenVK and lavapipe. | "Fast exact mode" |
+| C2.7 Sampler | Gumbel-max keyed on (seed, absolute position, token id), software exp and log, sums left to right over the sorted candidates; top-p without top-k over the 1,024 most likely tokens. Masks and bias apply to the raw logits before scaling by 1/T: l' = fl(l + bias), then −∞ where masked (0.2.1 text: see `Sampler`, masks and bias). | `Sampler` |
+| C2.8 Fast exact mode | In reproducible mode: C2.1 SKINNY to 16 rows and TILED above, software SiLU/GELU epilogues (SiLU's sigmoid is 0 below −70, amendment 0.2.1), fixed norms (`fixedRsqrt`), C2.4, the fixed-order flash and combine for prompts, C2.7. The same bits on Metal, MoltenVK and lavapipe. | "Fast exact mode" |
 
 ## `GemmF16`: the GEMM family
 
@@ -511,6 +511,11 @@ embedding.encode(encoder, token, 1, table, tableBuffer, x, dim);    // the next 
 ```
 
 - **Logits:** NaN counts as -infinity and -0 as +0.
+- **Masks and bias (C2.7, 0.2.1 text):**
+  - **Order:** the bias is added to the raw logits, then masked tokens become −∞, before the keys scale by 1/T: `l'_i = −∞` if token i is masked, else `fl(l_i + bias_i)`.
+  - **Values:** a token without a bias takes −0.0, the neutral value: `x + (−0.0) = x` for every x, where +0.0 would turn a logit of −0.0 into +0.0. A bias of −∞ is allowed and masks the token. A bias of NaN or +∞ is refused before anything is encoded. A NaN in `l'` counts as −∞, as for logits.
+  - **Realization:** an implementation may compute `l'` as one addition, `fl(l_i + b_i)` with `b_i = −∞` at masked tokens and the bias elsewhere. For finite `l_i` this equals the stated order bit for bit; it differs only when `l_i` is +∞ or NaN, which the stated order masks to −∞ and the addition does not. So an implementation that realizes it this way checks the row's logits finite at every biased draw, in every build, and refuses the draw otherwise. In 0.2.1 the check is part of the sampler's first pass; ExpressoInference's Phase 2b runs it as a separate dispatch (`fl(l − l)` summed over the row must be 0).
+  - **Twin:** the stated order on the host, then `Sampler.reference`.
 - **Greedy** (temperature 0 or `k = 1`): the first index of the largest logit.
 - **Keys:**
   - `s_i = fl(l_i r)`, with `r = fl(1 / T)` from the host. Temperatures whose reciprocal overflows are rejected.
@@ -879,6 +884,11 @@ On an Apple M4 Max (native Metal), by GPU time (`-Dgemm.benchmark=true`).
 Created under `KitOptions` with `reproducible` set (for example `new KitOptions(true, false).call(() -> ...)`), the inference kernels give the same bits on every device:
 - **`QuantizedGemm`:** C2.1 SKINNY for every pass of at most 16 rows (including the device's packed single-row kernels, which compute the same order), and TILED above.
 - **GEMM epilogues:** SiLU is `r * sigmoid(r)` and GELU's tanh is the kit's, both software (`ReproducibleMath`). The fused Q4_K up/gate kernel reports UNSUPPORTED, and callers run the separate projections.
+- **SiLU's floor (amendment to C2.8, 0.2.1):**
+  - **The rule:** in reproducible mode, `sigmoid(x)` is exactly +0 for x < −70, and `1 / (1 + exp(−x))` with the kit's software exp otherwise. So `silu(x) = x · sigmoid(x)` is −0 for every x < −70. The rule covers every reproducible SiLU: the GEMM epilogue and `Activations`' `SILU` and `SWIGLU`. It is C2.4's rule for exp (0 below −70), applied to the sigmoid.
+  - **Why:** without the floor, the sigmoid is subnormal for x in about [−88.722, −87.337]. Devices that flush FP32 subnormals to zero (native Metal and MoltenVK on the M4 Max) returned −0 there, while the twin returned about −1e−37, so fast exact mode was the same on every device only for inputs outside that band (the 0.2.0 known gap). With the floor, every device and the twin compute the same value for every input.
+  - **The twin applies the same floor:** `ReproducibleMath`'s sigmoid, and through it the GEMM and activation references.
+  - **Effect on bits:** outputs whose SiLU inputs are all at or above −70 keep their 0.2.0 bits exactly. An output that depends on a SiLU input below −70 changes: its SiLU term was a tiny negative number (x · e^x, at most about 3e−29 in magnitude) and becomes −0. Under the C2.8 amendment rule, the fast exact captures (`4k-engine-v2-fast-exact`, `32k-engine-v2-fast-exact`) are rerun on 0.2.1. Each is re-frozen if any bit changed, and stays frozen as is if none did. The exact-tier gates report the lowest SiLU input they saw, so whether a capture can change is known before the rerun.
 - **`Norms`:** the mean is the sum times the host's fl(1/n), and the reciprocal square root is `Norms.fixedRsqrt`: the classic estimate, then three Newton steps with fma, within 2 ulp.
 - **`AttentionF16`'s prompt attention (the portable flash and combine kernels):**
   - **Fixed order:** scores are fma over the head dimension in order, and the online softmax runs over blocks of a fixed size (32 keys at head dimension 128). Its exp is the kit's, with C2.4's floor of 0 below −70, because the software exp turns subnormal below about −87 and devices may flush subnormals.
