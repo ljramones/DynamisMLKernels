@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -220,6 +221,10 @@ abstract class DecodeAttentionConformance {
             assertEquals(Math.ceilDiv(keys + 5 * page(), page()), f.sequence().pages().length);
             try (var g = cache.fork(f.sequence())) {
                 assertEquals(written, g.pages().length, "a fork shares only written pages");
+                int[] parent = f.sequence().pages(), child = g.pages();
+                for (int i = 0; i < child.length; i++) assertEquals(parent[i], child[i], "written page " + i + " is shared");
+                for (int i = child.length; i < parent.length; i++)
+                    for (int c : child) assertNotEquals(parent[i], c, "admitted page " + i + " is never the child's");
             }
             int freeNow = cache.stats().free();
             var refused = assertThrows(org.dynamisengine.gpu.api.compute.ComputeException.class, () -> cache.admit(f.sequence(), 1000 * page()));
@@ -229,6 +234,23 @@ abstract class DecodeAttentionConformance {
             for (int h = 0; h < heads; h++)
                 for (int row = 0; row < rows; row++) assertArrayEquals(before[h][row], after[h][row], "head " + h + ", row " + row);
             assertSame(twin(f, q, keys, 0), after, keys, "with admitted pages");
+        }
+    }
+
+    /** Admission when the sequence ends exactly on a page boundary: no partial page, so a fork shares only full pages. */
+    @Test void admissionAtAPageBoundaryIsNotShared() {
+        var r = new SplittableRandom(80);
+        int kvHeads = 2, d = 128, keys = 4 * page();
+        var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, kvHeads, d, page(), 16));
+        try (var f = fill(cache, kvHeads, d, keys, r)) {
+            cache.admit(f.sequence(), 3 * page());
+            assertEquals(7, f.sequence().pages().length);
+            try (var g = cache.fork(f.sequence())) {
+                assertEquals(4, g.pages().length, "only the 4 written pages");
+                assertEquals(java.util.Arrays.toString(java.util.Arrays.copyOf(f.sequence().pages(), 4)), java.util.Arrays.toString(g.pages()));
+                assertEquals(0, cache.pagesNeeded(f.sequence(), 3 * page()), "the parent's next 3 pages are its admitted ones");
+                assertEquals(1, cache.pagesNeeded(g, 1), "the child takes a fresh page, not an admitted one");
+            }
         }
     }
 
