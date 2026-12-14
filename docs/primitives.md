@@ -472,6 +472,20 @@ try (var norms = Norms.create(device, Precision.FP16, Precision.FP16)) {
   tree over the group's 256 threads.
 - **Accuracy:** h is exact. y is bounded, because rsqrt and the division by n are the device's (`Norms.exact`, in
   double, is what tests check against).
+- **Kernels** (Phase 3, 2026-12-14): two kernels give the same bits, in both modes.
+  - **`norm_rms_fast_*`** (`norm_rms_fast_body.slang`) runs RMSNorm without a residual, rows of at most 4,096, on devices
+    with fixed 32-wide subgroups and shuffles (native Metal on Apple GPUs). This covers the engine's decode and prefill
+    norms.
+    - Each thread issues all of its loads of x and w up front and keeps the values in registers, so x is read once.
+    - The fixed tree takes one group barrier instead of eleven. Levels 128, 64 and 32 run in registers and levels 16
+      to 1 as shuffles, with the same pairs.
+    - At m = 1, D = 4096 the hand prototype of this code ran in 2.3 µs per call in a dependent chain, against 7.0 µs for
+      `norm_*`.
+  - **`norm_*`** (`norm_body.slang`) runs every other case and every other device (MoltenVK and lavapipe report other
+    subgroup sizes).
+  - **Disabling:** `-Ddynamismlkernels.norms.fast=false` runs `norm_*` everywhere.
+  - **Verified:** `InferenceConformance.fastRmsNormEqualsThePortableKernel` compares the two byte for byte for every
+    type pair and both modes.
 
 ### `Rope`
 
