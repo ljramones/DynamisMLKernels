@@ -509,6 +509,19 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
   the multiply, and retains the gate epilogue’s existing SiLU accuracy contract. Inputs and
   packed weights need 16-byte alignment. Use the two ordinary calls for other shapes, devices,
   or when the required reduction order is TILED. The paired timing used the 40-core M4 Max.
+  - **Groupings (Phase 3 item C):** `-Ddynamismlkernels.upgate.variant` selects how the outputs are grouped, a thread
+    mapping outside the contract: every grouping gives each output's bits unchanged. The default (`""`) is
+    `gemm_q4k_fused_up_gate`, 8 outputs per 256-thread group with the 16-accumulator tree in group memory. The variants
+    are `gemm_q4k_fused_up_gate_{g2,g1c,g2c}` (`gemm_q4k_fused_up_gate_body.slang`: the same unit loop, each output's
+    32 threads one subgroup, the tree's adds unchanged): `g2` takes 2 outputs per 64-thread group with the tree as
+    subgroup shuffles; `g1c` 1 per 32-thread group and `g2c` 2 per 64-thread group, each with the group-memory tree in an
+    array larger than the group uses (4 and 8 KiB), which caps the groups resident per core, so fewer outputs are in
+    flight and the weight reads in flight span a narrower address window. They need the paired mapping; under the
+    16-thread mapping every name runs the default. Every grouping keeps the dispatch label `qgemm.skinny.q4k.fused-up-gate`.
+  - **Verified:** `QuantizedConformance.fusedFfnMatchesDependentSkinnyWithRoundedUp` compares every grouping's FP16
+    output with the shipped kernel's, byte for byte. `MetalQuantizedTest.fusedUpGateGroupingsGiveTheC21SumsInFp32` runs
+    each grouping's test probe (`src/test/slang/ug_sums_*`: the body storing both FP32 sums), and compares the sums
+    with SKINNY's FP32 output on all 14,336 rows and with the CPU twin on 64 rows.
 - **Decode, measured** (`-Dquant.decode=true`): M4 Max, m = 1, GPU time per product (1.9.1).
   - **Method:** the quantized weights rotate through copies over 256 MiB, so the system cache cannot serve them.
     Each figure is the best of rounds of about 20 ms, after a warm-up round.

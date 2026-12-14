@@ -172,7 +172,51 @@ public final class QuantizedGemm implements AutoCloseable {
     static final String FUSED_FFN_KERNEL = "gemm_q4k_fused_up_gate";
     static final QuantizedMatrix FUSED_FFN_WEIGHTS = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, 14336, 4096);
     /** 256-thread groups of the fused kernel: each computes 256 / threads up/gate pairs. */
-    static Dimensions fusedGroups(int threads) { return new Dimensions(FUSED_FFN_WEIGHTS.rows() / (256 / threads), 1, 1); }
+    static Dimensions fusedGroups(int threads) { return fusedGroups(FUSED_FFN_KERNEL, threads); }
+    /** Groups of a fused up/gate kernel: each computes (its group size) / threads up/gate pairs, in output order. */
+    static Dimensions fusedGroups(String kernel, int threads) {
+        return new Dimensions(FUSED_FFN_WEIGHTS.rows() / (GemmF16.KERNELS.localSize(kernel).x() / threads), 1, 1);
+    }
+
+    /**
+     * The fused up/gate kernel's grouping of its outputs (Phase 3 item C, 2026-12-14): a thread mapping outside the
+     * contract, each output's bits unchanged (C2.1 for each projection, then the fused epilogue). "" (the default) runs
+     * gemm_q4k_fused_up_gate: 8 outputs per 256-thread group, 1,792 groups, the 16-accumulator tree in group memory. A
+     * variant runs gemm_q4k_fused_up_gate_{name} (gemm_q4k_fused_up_gate_body.slang: the same unit loop, each output's 32
+     * threads one subgroup), so it needs the paired mapping; under the 16-thread mapping every name runs the default:
+     * <ul>
+     *   <li>{@code g2}: 2 outputs per 64-thread group (7,168 groups), the tree as subgroup shuffles (the same adds);
+     *   <li>{@code g1c}: 1 output per 32-thread group (14,336 groups), the group-memory tree in a 4 KiB array, which caps
+     *       the groups resident per core (fewer outputs in flight: a narrower window of weight reads);
+     *   <li>{@code g2c}: 2 outputs per 64-thread group, the group-memory tree in an 8 KiB array (the same cap per thread).
+     * </ul>
+     * {@code -Ddynamismlkernels.upgate.variant=<name>}. Read when an instance is created; tests set the field.
+     */
+    static volatile String upgateVariant = System.getProperty("dynamismlkernels.upgate.variant", "").trim();
+    /** The fused up/gate groupings: "" (the shipped kernel) first. */
+    static final List<String> UPGATE_VARIANTS = List.of("", "g2", "g1c", "g2c");
+
+    /** The fused up/gate kernel of a grouping: gemm_q4k_fused_up_gate, or gemm_q4k_fused_up_gate_{variant}. */
+    static String upgateKernel(String variant) { return variant.isEmpty() ? FUSED_FFN_KERNEL : FUSED_FFN_KERNEL + "_" + variant; }
+
+    /**
+     * The grouping an instance runs ({@link #upgateVariant}), given its backend, capabilities and mapping. Each
+     * precondition refuses a variant, which falls back to the shipped kernel: native Metal (where its conformance tests
+     * run), 32-wide subgroups with shuffle and the paired mapping (each output's 32 threads one subgroup), and the
+     * variant's group size, group memory and group count within the device's limits. The shape and alignment are the
+     * fused call's own (it throws otherwise).
+     */
+    static String upgateVariantFor(Backend backend, GpuCapabilities caps, int threads) {
+        String v = upgateVariant == null ? "" : upgateVariant;
+        if (!UPGATE_VARIANTS.contains(v))
+            throw new IllegalStateException("dynamismlkernels.upgate.variant must be one of " + UPGATE_VARIANTS + ": \"" + v + "\"");
+        if (v.isEmpty() || backend != Backend.METAL || !pairedFits(caps) || threads != LANES) return "";
+        var kernel = upgateKernel(v);
+        var size = GemmF16.KERNELS.localSize(kernel);
+        return caps.maxGroupThreads() >= size.x() && caps.maxGroupSize().x() >= size.x()
+                && caps.maxGroupSharedBytes() >= GemmF16.KERNELS.groupSharedBytes(kernel)
+                && caps.maxGroupCount().x() >= fusedGroups(kernel, threads).x() ? v : "";
+    }
     private static final Shape DOWN_SHAPE = Shape.ofTransposedB(1, 4096, 14336, 1, 0);
     private static final Epilogue DOWN_EPILOGUE = Epilogue.NONE.withResidual();
     /** 64-thread groups of the fixed packed kernels: each computes 64 / threads outputs. */
@@ -200,6 +244,8 @@ public final class QuantizedGemm implements AutoCloseable {
     private final boolean skinny1Geometry;
     /** Whether the device meets the RoPE + KV-write fold's device preconditions ({@link #ropeKvDeviceFits}). */
     private final boolean ropeKvDevice;
+    /** The fused up/gate grouping this instance runs ({@link #upgateVariantFor}): "" the shipped kernel. */
+    private final String upgate;
     private PipelineSet placeholders;
 
     private QuantizedGemm(GpuDevice device, List<Algorithm> algorithms, boolean fixedDispatches, Input input, Precision output) {
@@ -219,7 +265,11 @@ public final class QuantizedGemm implements AutoCloseable {
         this.skinny1 = input == Input.FP16 && algorithms.contains(Algorithm.SKINNY) && skinny1Compiles(device.adapter().backend(), caps, threads);
         this.skinny1Geometry = !"false".equals(skinny1GeometryMode);
         this.ropeKvDevice = ropeKvDeviceFits(device.adapter().backend(), caps, skinny1Mode);
+        this.upgate = fusedQ4k ? upgateVariantFor(device.adapter().backend(), caps, threads) : "";
     }
+
+    /** The fused up/gate grouping this instance runs: "" (gemm_q4k_fused_up_gate) or a {@link #UPGATE_VARIANTS} name. */
+    String upgateRoute() { return upgate; }
 
     /** This instance's thread mapping: threads per output of every quantized GEMV (32 paired, or 16). */
     int threads() { return threads; }
@@ -769,9 +819,11 @@ public final class QuantizedGemm implements AutoCloseable {
         Checks.range(output, 0, up.rows(), this.output.bytes(), "output");
         if (input.offset() % 16 != 0 || upPacked.offset() % 16 != 0 || gatePacked.offset() % 16 != 0 || output.offset() % 2 != 0)
             throw new IllegalArgumentException("fused up/gate needs 16-byte-aligned inputs and FP16-aligned output");
-        var pipeline = pipelines.computeIfAbsent(FUSED_FFN_KERNEL, name -> device.pipeline(fusedUpGateDescriptor(threads)));
+        // the grouping (upgateVariant) changes the kernel and grid only; every grouping keeps the label
+        String kernel = upgateKernel(upgate);
+        var pipeline = pipelines.computeIfAbsent(kernel, name -> device.pipeline(fusedUpGateDescriptor(name, threads)));
         return encoder.dispatch(pipeline, Map.of(0, input, 1, upPacked, 2, gatePacked, 3, output),
-                NO_PARAMETERS, fusedGroups(threads), "qgemm.skinny.q4k.fused-up-gate");
+                NO_PARAMETERS, fusedGroups(kernel, threads), "qgemm.skinny.q4k.fused-up-gate");
     }
 
     /** Whether this instance can run the profiled single-token fused projection. */
@@ -786,15 +838,18 @@ public final class QuantizedGemm implements AutoCloseable {
                 && caps.maxBufferBytes() >= FUSED_FFN_WEIGHTS.bytes() && caps.maxStorageRange() >= FUSED_FFN_WEIGHTS.bytes();
     }
 
-    static PipelineDescriptor fusedUpGateDescriptor(int threads) {
+    static PipelineDescriptor fusedUpGateDescriptor(int threads) { return fusedUpGateDescriptor(FUSED_FFN_KERNEL, threads); }
+
+    /** A fused up/gate kernel's pipeline: the shipped kernel takes the mapping (constant 4); a grouping variant is paired only. */
+    static PipelineDescriptor fusedUpGateDescriptor(String kernel, int threads) {
         var weights = FUSED_FFN_WEIGHTS;
         var slots = List.of(new BindingLayout.BufferBinding(0, Access.READ, 2L * weights.cols()),
                 new BindingLayout.BufferBinding(1, Access.READ, weights.bytes()),
                 new BindingLayout.BufferBinding(2, Access.READ, weights.bytes()),
                 new BindingLayout.BufferBinding(3, Access.WRITE, 2L * weights.rows()));
         var kernels = GemmF16.KERNELS;
-        return new PipelineDescriptor(kernels.bundle(FUSED_FFN_KERNEL), kernels.entryPoint(FUSED_FFN_KERNEL),
-                new BindingLayout(slots, 0), kernels.localSize(FUSED_FFN_KERNEL), mapping(threads),
+        return new PipelineDescriptor(kernels.bundle(kernel), kernels.entryPoint(kernel),
+                new BindingLayout(slots, 0), kernels.localSize(kernel), kernel.equals(FUSED_FFN_KERNEL) ? mapping(threads) : Map.of(),
                 types(Input.FP16, Precision.FP16), Set.of(), PrimitiveReplayBounds.fixed(16, 16, 16, 2));
     }
 

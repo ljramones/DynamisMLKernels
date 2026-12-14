@@ -349,4 +349,125 @@ class MetalQuantizedTest extends QuantizedConformance {
             }
         }
     }
+
+    /**
+     * Phase 3 item C, the strong check (FP32): every grouping of the fused up/gate kernel's outputs gives C2.1's FP32 sums
+     * bit for bit. The fused kernel stores FP16 only, so each grouping runs as its test probe (src/test/slang/ug_sums_*:
+     * gemm_q4k_fused_up_gate_body.slang storing each output's up and gate sums instead of the epilogue; ug_sums_256 is
+     * the shipped grouping, 8 outputs per 256-thread group with the group-memory tree), against SKINNY with FP32 output
+     * for each projection on the device (every one of the 14,336 rows) and the CPU twin (64 rows). Two trials: raw
+     * random weights (every row distinct, so a misplaced output can't match) with decode-like activations (outliers,
+     * signed zeros), and quantized weights with Gaussian activations. The FP16 outputs are compared with the shipped
+     * kernel in QuantizedConformance.fusedFfnMatchesDependentSkinnyWithRoundedUp.
+     */
+    @Test void fusedUpGateGroupingsGiveTheC21SumsInFp32() {
+        Assumptions.assumeTrue("Apple M4 Max".equals(device.adapter().name()) && QuantizedGemm.pairedFits(device.capabilities()));
+        var w = QuantizedGemm.FUSED_FFN_WEIGHTS;
+        var skinny = QuantizedGemm.Algorithm.SKINNY;
+        var r = new SplittableRandom(30031);
+        // the shipped grouping, then each UPGATE_VARIANTS name
+        List<String> probes = new java.util.ArrayList<>(List.of("ug_sums_256"));
+        for (String v : QuantizedGemm.UPGATE_VARIANTS) if (!v.isEmpty()) probes.add("ug_sums_" + v);
+        int[] sample = new int[64];
+        for (int i = 0; i < sample.length; i++) sample[i] = i < 32 ? i : r.nextInt(w.rows());
+        for (int trial = 0; trial < 2; trial++) {
+            byte[] up = trial == 0 ? rawWeights(w, r) : quantizedWeights(w, r);
+            byte[] gate = trial == 0 ? rawWeights(w, r) : quantizedWeights(w, r);
+            short[] a = trial == 0 ? C21Emulation.activations(w.cols(), r) : activations(GemmF16.Input.FP16, w.cols(), r);
+            var shape = GemmF16.Shape.ofTransposedB(1, w.rows(), w.cols(), 1f, 0f);
+            try (var g = QuantizedGemm.create(device, skinny, GemmF16.Input.FP16, Precision.FP32);
+                 var ga = buffer(2L * a.length); var gu = buffer(up.length); var gg = buffer(gate.length);
+                 var su = buffer(4L * w.rows()); var sg = buffer(4L * w.rows()); var e = device.encoder()) {
+                e.upload(ga, halfBytes(a)).upload(gu, up).upload(gg, gate);
+                g.encode(e, ga, w, gu, su, shape);
+                g.encode(e, ga, w, gg, sg, shape);
+                var upRead = e.download(su);
+                var gateRead = e.download(sg);
+                var outs = new java.util.ArrayList<org.dynamisengine.gpu.api.compute.GpuBuffer>();
+                var pipelines = new java.util.ArrayList<org.dynamisengine.gpu.api.compute.GpuComputePipeline>();
+                var reads = new java.util.ArrayList<org.dynamisengine.gpu.api.compute.GpuReadback>();
+                try {
+                    for (String probe : probes) {
+                        var pipeline = sumsProbe(probe);
+                        pipelines.add(pipeline);
+                        var out = buffer(8L * w.rows());
+                        outs.add(out);
+                        e.fill(out, 0x7fc01234);   // a NaN pattern: an unwritten sum can't match
+                        int outputsPerGroup = pipeline.descriptor().localSize().x() / QuantizedGemm.LANES;
+                        e.dispatch(pipeline, java.util.Map.of(0, ga, 1, gu, 2, gg, 3, out), new byte[0],
+                                new org.dynamisengine.gpu.api.compute.Dimensions(w.rows() / outputsPerGroup, 1, 1), probe);
+                        reads.add(e.download(out));
+                    }
+                    try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                    var u = ByteBuffer.wrap(upRead.bytes()).order(ByteOrder.LITTLE_ENDIAN);
+                    var gs = ByteBuffer.wrap(gateRead.bytes()).order(ByteOrder.LITTLE_ENDIAN);
+                    for (int p = 0; p < probes.size(); p++) {
+                        var s = ByteBuffer.wrap(reads.get(p).bytes()).order(ByteOrder.LITTLE_ENDIAN);
+                        for (int j = 0; j < w.rows(); j++) {
+                            assertEquals(u.getInt(4 * j), s.getInt(8 * j), probes.get(p) + " trial " + trial + ": the up sum of output " + j);
+                            assertEquals(gs.getInt(4 * j), s.getInt(8 * j + 4), probes.get(p) + " trial " + trial + ": the gate sum of output " + j);
+                        }
+                    }
+                    // SKINNY's sums against the CPU twin on the sampled rows (so the device reference is C2.1's)
+                    var sub = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, sample.length, w.cols());
+                    for (int m = 0; m < 2; m++) {
+                        byte[] rows = q4kRows(w, m == 0 ? up : gate, sample);
+                        float[] expect = new float[sample.length];
+                        QuantizedGemm.reference(skinny, GemmF16.Elements.fp16(a), sub, rows, expect,
+                                GemmF16.Shape.ofTransposedB(1, sample.length, w.cols(), 1f, 0f), GemmF16.Epilogue.NONE, null, null, null);
+                        var got = m == 0 ? u : gs;
+                        for (int i = 0; i < sample.length; i++)
+                            assertEquals(Float.floatToRawIntBits(expect[i]), got.getInt(4 * sample[i]),
+                                    (m == 0 ? "up" : "gate") + " trial " + trial + ": SKINNY against the CPU twin at row " + sample[i]);
+                    }
+                } finally {
+                    outs.forEach(org.dynamisengine.gpu.api.compute.GpuBuffer::close);
+                    pipelines.forEach(org.dynamisengine.gpu.api.compute.GpuComputePipeline::close);
+                }
+            }
+        }
+    }
+
+    /** The pipeline of a ug_sums_* test probe (testkernels): the fused up/gate body storing both FP32 sums per output. */
+    private org.dynamisengine.gpu.api.compute.GpuComputePipeline sumsProbe(String name) {
+        var probe = Manifest.TEST;
+        String entry = probe.getProperty(name + ".entry");
+        assertNotNull(entry, "test kernel " + name + " missing from testkernels.properties (tools/build_gpu_shaders.py)");
+        int[] local = java.util.Arrays.stream(probe.getProperty(name + ".local").split(",")).mapToInt(Integer::parseInt).toArray();
+        byte[] metal;
+        try (var in = MetalQuantizedTest.class.getResourceAsStream("testkernels/" + name + ".metal")) {
+            assertNotNull(in, "testkernels/" + name + ".metal");
+            metal = in.readAllBytes();
+        } catch (java.io.IOException ex) {
+            throw new java.io.UncheckedIOException(ex);
+        }
+        var executables = new java.util.EnumMap<org.dynamisengine.gpu.api.compute.Backend, org.dynamisengine.gpu.api.compute.KernelBundle.Executable>(
+                org.dynamisengine.gpu.api.compute.Backend.class);
+        executables.put(org.dynamisengine.gpu.api.compute.Backend.METAL,
+                new org.dynamisengine.gpu.api.compute.KernelBundle.Executable(org.dynamisengine.gpu.api.compute.KernelBundle.Format.MSL_SOURCE, metal));
+        var w = QuantizedGemm.FUSED_FFN_WEIGHTS;
+        var layout = new org.dynamisengine.gpu.api.compute.BindingLayout(List.of(
+                new org.dynamisengine.gpu.api.compute.BindingLayout.BufferBinding(0, org.dynamisengine.gpu.api.compute.Access.READ, 2L * w.cols()),
+                new org.dynamisengine.gpu.api.compute.BindingLayout.BufferBinding(1, org.dynamisengine.gpu.api.compute.Access.READ, w.bytes()),
+                new org.dynamisengine.gpu.api.compute.BindingLayout.BufferBinding(2, org.dynamisengine.gpu.api.compute.Access.READ, w.bytes()),
+                new org.dynamisengine.gpu.api.compute.BindingLayout.BufferBinding(3, org.dynamisengine.gpu.api.compute.Access.WRITE, 8L * w.rows())), 0);
+        return device.pipeline(new org.dynamisengine.gpu.api.compute.PipelineDescriptor(
+                new org.dynamisengine.gpu.api.compute.KernelBundle("test." + name, "test", executables), entry, layout,
+                new org.dynamisengine.gpu.api.compute.Dimensions(local[0], local[1], local[2]), java.util.Map.of(),
+                java.util.Set.of(org.dynamisengine.gpu.api.compute.GpuCapabilities.FP32, org.dynamisengine.gpu.api.compute.GpuCapabilities.FP16),
+                java.util.Set.of(org.dynamisengine.gpu.api.compute.GpuCapabilities.SUBGROUP_SHUFFLE)));
+    }
+
+    /** The packed Q4_K matrix of the given rows of {@code packed} (codes, then the 16-byte records). */
+    static byte[] q4kRows(QuantizedMatrix w, byte[] packed, int[] rows) {
+        int codes = w.cols() / 2, records = w.cols() / 256 * 16;
+        var sub = new QuantizedMatrix(QuantizedMatrix.Format.Q4K, 256, rows.length, w.cols());
+        byte[] out = new byte[Math.toIntExact(sub.bytes())];
+        for (int i = 0; i < rows.length; i++) {
+            System.arraycopy(packed, rows[i] * codes, out, i * codes, codes);
+            System.arraycopy(packed, Math.toIntExact(w.parameterOffset()) + rows[i] * records, out,
+                    Math.toIntExact(sub.parameterOffset()) + i * records, records);
+        }
+        return out;
+    }
 }
