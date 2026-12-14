@@ -138,6 +138,9 @@ class CacheBoundaryProbe {
      * every single-row decode GEMV shape through the engine's own routes, cold (at least 256 MiB of distinct copies cycled;
      * the head, 431 MB, is one copy), unprofiled, timed as {@link #sweep}. Weights are random values quantized once per
      * 1,024 rows and tiled (timing doesn't depend on the values). Run with {@code -Dtest=CacheBoundaryProbe#shapes}.
+     * Each cell times the route the engine's call resolves to and names its kernel in the last column: since Phase 3
+     * step 3 the one-row SKINNY entry ({@code qgemm.skinny1.*}) for q/o, o with the residual, the stacked q|k|v, up and
+     * the head; {@code -Ddynamismlkernels.skinny1=false} times the generic SKINNY ({@code qgemm.skinny}) there instead.
      */
     @Test @EnabledIfSystemProperty(named = "phase3.gemvShapes", matches = "true") void shapes() {
         var q = new QuantizedMatrix(Format.Q4K, 256, 4096, 4096);
@@ -164,7 +167,8 @@ class CacheBoundaryProbe {
                 new Cell("down 4096x14336 Q4_K", "residual", List.of(down4)),
                 new Cell("down 4096x14336 Q6_K", "residual", List.of(down6)),
                 new Cell("head 128256x4096 Q6_K", "head", List.of(head)));
-        var report = new StringBuilder("GEMV-SHAPES subject | bytes per call MB | copies | us per call | GB/s | repeats\n");
+        var report = new StringBuilder("GEMV-SHAPES subject | bytes per call MB | copies | us per call | GB/s | repeats | kernel\n");
+        report.append("GEMV-SHAPES dynamismlkernels.skinny1=").append(QuantizedGemm.skinny1Mode).append('\n');
         boolean first = true;
         try (var g = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16);
              var hg = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)) {
@@ -191,6 +195,16 @@ class CacheBoundaryProbe {
                             try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
                         }
                     }
+                    // the kernel the engine's call resolves to (the dispatch label)
+                    var m0 = cell.m().get(0);
+                    var shape0 = GemmF16.Shape.ofTransposedB(1, m0.rows(), m0.cols(), 1, 0);
+                    String kernel = switch (cell.route()) {
+                        case "qkv" -> cell.m().get(2).format() == Format.Q6K ? "qgemm.qkv.q6v" : "qgemm.qkv.q4v";
+                        case "upgate" -> "qgemm.skinny.q4k.fused-up-gate";
+                        case "residual" -> g.path(ga, m0, copies.get(0).get(0), gc, shape0, GemmF16.Epilogue.NONE.withResidual(), gr).label(m0.format());
+                        case "head" -> hg.path(ga, m0, copies.get(0).get(0), gc, shape0, GemmF16.Epilogue.NONE, null).label(m0.format());
+                        default -> g.path(ga, m0, copies.get(0).get(0), gc, shape0, GemmF16.Epilogue.NONE, null).label(m0.format());
+                    };
                     int passes = first ? 2 : 1;
                     for (int pass = 0; pass < passes; pass++) {
                         int[] next = {0};
@@ -213,8 +227,8 @@ class CacheBoundaryProbe {
                         do { runs.add(steady(call, est, n)); }
                         while (runs.size() < 8 && (runs.size() < 2 || Math.abs(runs.get(runs.size() - 1) / runs.get(runs.size() - 2) - 1) > 0.01));
                         double us = runs.get(runs.size() - 1), gbs = cell.bytes() / us / 1e3;
-                        report.append(String.format(Locale.ROOT, "%s%-32s | %8.2f | %3d | %9.2f | %6.1f | %d%s%n", passes == 2 && pass == 0 ? "(discarded) " : "",
-                                cell.name(), cell.bytes() / 1e6, n, us, gbs, runs.size(), runs.size() == 8 ? " (unstable)" : ""));
+                        report.append(String.format(Locale.ROOT, "%s%-32s | %8.2f | %3d | %9.2f | %6.1f | %d%s | %s%n", passes == 2 && pass == 0 ? "(discarded) " : "",
+                                cell.name(), cell.bytes() / 1e6, n, us, gbs, runs.size(), runs.size() == 8 ? " (unstable)" : "", kernel));
                     }
                     first = false;
                 } finally {

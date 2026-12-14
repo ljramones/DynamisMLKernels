@@ -109,6 +109,39 @@ public final class QuantizedGemm implements AutoCloseable {
         };
     }
 
+    /**
+     * The one-row SKINNY entry (Phase 3, 2026-12-14; {@code gemm_q_skinny1_{q4k,q6k}[_h]}, gemm_q_skinny1_body.slang): the
+     * same bits as the generic SKINNY at one row, the code written for that case (16-byte loads, straight-line units, the
+     * scale decode in registers, the residual a specialization constant). {@code dynamismlkernels.skinny1}: {@code true}
+     * (the default) takes it where {@link #path} allows, {@code false} never (the generic SKINNY everywhere, so an engine
+     * arm can compare the two within one jar), {@code force} (tests only) also on devices whose reported subgroup sizes
+     * merely include 32 (MoltenVK reports 4 to 32), to run its SPIR-V where the hardware's are 32 wide. Read when an
+     * instance is created; tests set the field.
+     */
+    static volatile String skinny1Mode = System.getProperty("dynamismlkernels.skinny1", "true").trim().toLowerCase(java.util.Locale.ROOT);
+    /** Columns per group of the one-row entry (the paired mapping: 8 column sets of 2), so n must be a multiple. */
+    static final int SKINNY1_COLUMNS = 16;
+    /** k must be a multiple: 32 units of 32 elements, so every thread of a column set has a unit at every step. */
+    static final int SKINNY1_K = 1024;
+    /** A, W, C and the residual must start on 16 bytes (the uint4 views). */
+    static final int SKINNY1_ALIGNMENT = 16;
+
+    /** Whether an instance on a device with these capabilities and this mapping compiles the one-row entry ({@link #skinny1Mode}). */
+    static boolean skinny1Compiles(GpuCapabilities caps, int threads) {
+        return switch (skinny1Mode) {
+            case "false" -> false;
+            case "force" -> threads == LANES || caps.minSubgroupSize() <= LANES && caps.maxSubgroupSize() >= LANES
+                    && caps.shaderFeatures().contains(GpuCapabilities.SUBGROUP_SHUFFLE);
+            // the paired mapping: the kernel's 32-thread column sets are subgroups
+            default -> threads == LANES;
+        };
+    }
+
+    /** The one-row entry for this format and output: gemm_q_skinny1_{q4k,q6k}[_h]. */
+    static String skinny1Kernel(QuantizedMatrix.Format format, Precision output) {
+        return "gemm_q_skinny1_" + (format == QuantizedMatrix.Format.Q6K ? "q6k" : "q4k") + (output == Precision.FP16 ? "_h" : "");
+    }
+
     /** The thread mapping's specialization (constant 4). */
     static Map<Integer, Integer> mapping(int threads) { return Map.of(4, threads); }
     private static final List<Access> ACCESSES = List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ);
@@ -138,6 +171,8 @@ public final class QuantizedGemm implements AutoCloseable {
     private final Precision output;
     private final ParameterLayout layout;
     private final int threads;
+    /** Whether this instance takes the one-row entry where a call fits ({@link #skinny1Compiles}). */
+    private final boolean skinny1;
     private PipelineSet placeholders;
 
     private QuantizedGemm(GpuDevice device, List<Algorithm> algorithms, boolean fixedDispatches, Input input, Precision output) {
@@ -154,10 +189,14 @@ public final class QuantizedGemm implements AutoCloseable {
                 && caps.maxGroupCount().x() >= packedGroups(DOWN_SHAPE, 16).x() && caps.maxBufferBindings() >= 5;
         this.layout = ParameterLayout.of(GemmF16.KERNELS, kernel(Algorithm.SKINNY, Input.FP16, Precision.FP32));
         this.threads = threadsFor(caps);
+        this.skinny1 = input == Input.FP16 && algorithms.contains(Algorithm.SKINNY) && skinny1Compiles(caps, threads);
     }
 
     /** This instance's thread mapping: threads per output of every quantized GEMV (32 paired, or 16). */
     int threads() { return threads; }
+
+    /** Whether this instance takes the one-row entry for the calls that fit it ({@link #path}). */
+    boolean skinny1Route() { return skinny1; }
 
     /**
      * Both algorithms, selected for the shape and packed weights by {@link #algorithm(Shape, QuantizedMatrix)}.
@@ -342,24 +381,80 @@ public final class QuantizedGemm implements AutoCloseable {
         bias = operand(bias, epilogue.bias() != Epilogue.Bias.NONE, epilogue.bias() == Epilogue.Bias.ROW ? s.m() : s.n(), "bias");
         gate = operand(gate, epilogue.gated(), s.cElements(), "gate");
         residual = operand(residual, epilogue.residual(), s.cElements(), "residual");
-        if (packedSingle && run == Algorithm.SKINNY
-                && (w.format() == QuantizedMatrix.Format.Q4K || w.format() == QuantizedMatrix.Format.Q6K)
-                && a.offset() % 16 == 0 && packed.offset() % 16 == 0 && c.offset() % 2 == 0) {
-            if (DOWN_SHAPE.equals(s) && DOWN_EPILOGUE.equals(epilogue) && residual.offset() % 2 == 0)
-                return encodePackedDown(encoder, a, packed, residual, c, w);
-            if (KV_SHAPE.equals(s) && Epilogue.NONE.equals(epilogue))
-                return encodePackedKv(encoder, a, packed, c, w);
-        }
+        var path = path(a, w, packed, c, s, epilogue, residual);
+        if (path == Path.PACKED_DOWN) return encodePackedDown(encoder, a, packed, residual, c, w);
+        if (path == Path.PACKED_KV) return encodePackedKv(encoder, a, packed, c, w);
         byte[] params = layout.block().u32("m", s.m()).u32("n", s.n()).u32("k", s.k()).u32("lda", s.lda()).u32("ldb", s.k())
                 .u32("ldc", s.ldc()).f32("alpha", s.alpha()).f32("beta", s.beta()).bool("transB", true).u32("strideA", s.strideA())
                 .u32("strideB", 0).u32("strideC", s.strideC()).bool("transA", false).u32("bias", epilogue.bias().ordinal())
                 .u32("act", epilogue.activation().ordinal()).bool("gated", epilogue.gated()).bool("residual", epilogue.residual())
                 .u32("qparams", w.parameterOffset() / 4).u32("qhigh", w.highOffset() / 4).bytes();
+        var bindings = Map.of(0, a, 1, packed, 2, c, 3, bias, 4, gate, 5, residual);
+        // the one-row entry keeps the generic kernels' six slots and parameter block (a replay edits it as it does SKINNY)
+        if (path == Path.SKINNY1)
+            return encoder.dispatch(skinny1Pipeline(w.format(), epilogue.residual()), bindings, params,
+                    new Dimensions(s.n() / SKINNY1_COLUMNS, 1, 1), path.label(w.format()));
         String variantNow = run == Algorithm.SKINNY && input == Input.FP16 ? skinnyTree(threads, rowsTier(s.m())) : "";
         var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads, variantNow)), Math.ceilDiv(s.m(), rowsTier(s.m())), s.batch())
                 : new Dimensions(Math.ceilDiv(s.n(), TILE), Math.ceilDiv(s.m(), TILE), s.batch());
-        return encoder.dispatch(pipeline(run, w, s.m()), Map.of(0, a, 1, packed, 2, c, 3, bias, 4, gate, 5, residual), params, groups,
-                run == Algorithm.SKINNY ? "qgemm.skinny" : "qgemm.tiled");
+        return encoder.dispatch(pipeline(run, w, s.m()), bindings, params, groups, path.label(w.format()));
+    }
+
+    /** The kernel {@link #encode} runs for a call. */
+    enum Path {
+        /** {@link Algorithm#TILED}. */
+        TILED,
+        /** The generic SKINNY (gemm_q_skinny_body.slang). */
+        SKINNY,
+        /** The one-row SKINNY entry (gemm_q_skinny1_body.slang): the generic SKINNY's bits. */
+        SKINNY1,
+        /** The fixed packed down kernel (gemm_q#k_down). */
+        PACKED_DOWN,
+        /** The fixed packed K/V kernel (gemm_q#k_kv). */
+        PACKED_KV;
+
+        /** The dispatch label. */
+        String label(QuantizedMatrix.Format format) {
+            String q = format == QuantizedMatrix.Format.Q6K ? "q6k" : "q4k";
+            return switch (this) {
+                case TILED -> "qgemm.tiled";
+                case SKINNY -> "qgemm.skinny";
+                case SKINNY1 -> "qgemm.skinny1." + q;
+                case PACKED_DOWN -> "qgemm.skinny." + q + ".down";
+                case PACKED_KV -> "qgemm.skinny." + q + ".kv";
+            };
+        }
+    }
+
+    /**
+     * The kernel {@link #encode} runs for this call (probes and tests read it). After TILED and the fixed packed kernels,
+     * the one-row entry where the instance takes it ({@link #skinny1Route}) and the call fits: one row of one matrix,
+     * Q4_K or Q6_K, n a multiple of {@value #SKINNY1_COLUMNS} and k of {@value #SKINNY1_K}, no bias, activation or gate
+     * (the residual and any alpha and beta are kept), A, W, C and the residual on {@value #SKINNY1_ALIGNMENT} bytes, and
+     * SKINNY's group-memory tree at one row (a forced tree variant keeps the generic kernel); else the generic SKINNY.
+     * {@code residual} may be null without the residual epilogue.
+     */
+    Path path(GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, GpuBuffer c, Shape s, Epilogue epilogue, GpuBuffer residual) {
+        if (algorithm(s, w) == Algorithm.TILED) return Path.TILED;
+        boolean kFormat = w.format() == QuantizedMatrix.Format.Q4K || w.format() == QuantizedMatrix.Format.Q6K;
+        if (packedSingle && kFormat && a.offset() % 16 == 0 && packed.offset() % 16 == 0 && c.offset() % 2 == 0) {
+            if (DOWN_SHAPE.equals(s) && DOWN_EPILOGUE.equals(epilogue) && residual.offset() % 2 == 0) return Path.PACKED_DOWN;
+            if (KV_SHAPE.equals(s) && Epilogue.NONE.equals(epilogue)) return Path.PACKED_KV;
+        }
+        if (skinny1 && kFormat && s.m() == 1 && s.batch() == 1 && s.n() % SKINNY1_COLUMNS == 0 && s.k() % SKINNY1_K == 0
+                && epilogue.bias() == Epilogue.Bias.NONE && epilogue.activation() == Epilogue.Activation.NONE && !epilogue.gated()
+                && skinnyTree(threads, 1).isEmpty()
+                && a.offset() % SKINNY1_ALIGNMENT == 0 && packed.offset() % SKINNY1_ALIGNMENT == 0 && c.offset() % SKINNY1_ALIGNMENT == 0
+                && (!epilogue.residual() || residual.offset() % SKINNY1_ALIGNMENT == 0))
+            return Path.SKINNY1;
+        return Path.SKINNY;
+    }
+
+    /** The one-row entry for this format, this instance's output and the epilogue, compiled once (probes: its limits). */
+    GpuComputePipeline skinny1Pipeline(QuantizedMatrix.Format format, boolean residual) {
+        String name = skinny1Kernel(format, output);
+        return pipelines.computeIfAbsent("SKINNY1/" + name + "/" + residual, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ACCESSES,
+                types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE), Map.of("RESIDUAL", residual ? 1 : 0))));
     }
 
     private GpuCommandEncoder encodePackedKv(GpuCommandEncoder encoder, GpuBuffer a, GpuBuffer weights, GpuBuffer c,

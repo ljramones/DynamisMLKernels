@@ -52,15 +52,17 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * pipeline path ({@code device.pipeline} with an MSL-source {@link KernelBundle}), so it gets the same compile options
  * as the shipped kernels (math mode safe, precise functions, {@code #pragma METAL fp contract(off)} prepended).
  * <ul>
- *   <li>{@link #equality}: SKINNY ({@link QuantizedGemm#createForFixedDispatches}) against every hand variant, FP16
- *       output (as timed) and FP32 output (the strong check: no FP16 rounding hides a low-bit difference), four
- *       trials (quantized and raw random weights, ordinary and wide-range activations with signed zeros and
- *       subnormals). The safe variants must be bit-identical; fast-math variants are only reported.
+ *   <li>{@link #equality}: the generic SKINNY ({@link QuantizedGemm#createForFixedDispatches} with
+ *       {@code dynamismlkernels.skinny1=false}) against every hand variant and against the one-row Slang entry
+ *       (gemm_q_skinny1_q4k[_h], the engine's route since Phase 3 step 3, in default and fast exact mode), FP16 output
+ *       (as timed) and FP32 output (the strong check: no FP16 rounding hides a low-bit difference), four trials
+ *       (quantized and raw random weights, ordinary and wide-range activations with signed zeros and subnormals). The
+ *       safe variants and the one-row entry must be bit-identical; fast-math variants are only reported.
  *   <li>{@link #ab}: cold weights (at least 256 MiB of copies cycled), unprofiled, one GEMV in flight, timed with
  *       {@link CacheBoundaryProbe}'s {@code probe} and {@code steady} and its 1% stability rule (at most 8 repeats);
- *       the first timed cell is measured twice and its first result discarded. Order: Slang SKINNY, hand with
- *       pragmas, hand without pragmas, the extra arms, Slang SKINNY again. Each arm's output is first compared with
- *       SKINNY's (one call), and the report says whether it is bit-identical.
+ *       the first timed cell is measured twice and its first result discarded. Order: Slang SKINNY (generic), the
+ *       one-row Slang entry, hand with pragmas, hand without pragmas, the extra arms, Slang SKINNY again. Each arm's
+ *       output is first compared with SKINNY's (one call), and the report says whether it is bit-identical.
  * </ul>
  * Properties: {@code phase3.codegen=true} (required), {@code phase3.codegen.extraArms} (comma list of {@code fixed}
  * and {@code fast}; default none), {@code phase3.codegen.metallib} (a metallib of the kernel built outside DynamisGPU,
@@ -176,8 +178,28 @@ class CodegenHandPortProbe {
         e.dispatch(p, Map.of(0, a, 1, w, 2, c), params(), GROUPS, "phase3.codegen." + name);
     }
 
+    /**
+     * A {@link QuantizedGemm#createForFixedDispatches} instance on the generic SKINNY at one row
+     * ({@code dynamismlkernels.skinny1=false} while it is created): the kernel the hand port ports.
+     */
+    QuantizedGemm genericSkinny(Precision output) {
+        String saved = QuantizedGemm.skinny1Mode;
+        QuantizedGemm.skinny1Mode = "false";
+        try {
+            return QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, output);
+        } finally {
+            QuantizedGemm.skinny1Mode = saved;
+        }
+    }
+
+    /** The one-row Slang entry must take the o shape on these buffers (the engine's route since Phase 3 step 3). */
+    static void checkSkinny1(QuantizedGemm g, GpuBuffer a, GpuBuffer w, GpuBuffer c) {
+        assertEquals(QuantizedGemm.Path.SKINNY1, g.path(a, W, w, c, SHAPE, GemmF16.Epilogue.NONE, null), "the o shape takes the one-row entry");
+    }
+
     /** The route SKINNY must take here, so the hand kernel ports the pipeline that actually runs. */
     static void checkRoute(QuantizedGemm g) {
+        assertTrue(!g.skinny1Route(), "the reference instance runs the generic SKINNY (dynamismlkernels.skinny1=false)");
         assertEquals(QuantizedGemm.Algorithm.SKINNY, g.algorithm(SHAPE, W), "the o shape runs SKINNY");
         assertEquals(32, g.threads(), "the paired mapping (32 threads per output)");
         assertEquals("", QuantizedGemm.skinnyTree(g.threads(), QuantizedGemm.rowsTier(1)), "SKINNY's group-memory tree at one row");
@@ -288,12 +310,22 @@ class CodegenHandPortProbe {
         var report = new StringBuilder("CODEGEN-EQUALITY arm | output | trial | differing / " + N + " | first difference\n");
         var pipes = new StringBuilder("CODEGEN-EQUALITY pipelines (max threads per group: register use)\n");
         var failures = new ArrayList<String>();
-        try (var g16 = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16);
-             var g32 = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP32)) {
+        var exact = new org.dynamisengine.gpu.api.compute.kit.KitOptions(true, false);
+        try (var g16 = genericSkinny(Precision.FP16); var g32 = genericSkinny(Precision.FP32);
+             var o16 = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16);
+             var o32 = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP32);
+             var x16 = exact.call(() -> QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16));
+             var x32 = exact.call(() -> QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP32))) {
             checkRoute(g16);
             checkRoute(g32);
+            // the one-row Slang entry, default and fast exact mode: required bit-identical, as the safe hand variants
+            var slang1 = new LinkedHashMap<String, QuantizedGemm[]>();
+            slang1.put("slang-skinny1", new QuantizedGemm[] {o16, o32});
+            slang1.put("slang-skinny1-fast-exact", new QuantizedGemm[] {x16, x32});
             pipes.append("slang-skinny FP16 | ").append(limits(g16.skinnyPipeline(W, 1))).append('\n');
             pipes.append("slang-skinny FP32 | ").append(limits(g32.skinnyPipeline(W, 1))).append('\n');
+            pipes.append("slang-skinny1 FP16 | ").append(limits(o16.skinny1Pipeline(Format.Q4K, false))).append('\n');
+            pipes.append("slang-skinny1 FP32 | ").append(limits(o32.skinny1Pipeline(Format.Q4K, false))).append('\n');
             var p16 = new LinkedHashMap<Variant, GpuComputePipeline>();
             var p32 = new LinkedHashMap<Variant, GpuComputePipeline>();
             for (var v : variants) {
@@ -311,12 +343,15 @@ class CodegenHandPortProbe {
                 try (var ga = buffer(2L * K); var gw = buffer(W.bytes()); var ref16 = buffer(2L * N); var ref32 = buffer(4L * N)) {
                     var outs16 = new LinkedHashMap<Variant, GpuBuffer>();
                     var outs32 = new LinkedHashMap<Variant, GpuBuffer>();
+                    var slangOuts = new LinkedHashMap<String, GpuBuffer[]>();
                     try {
                         for (var v : p16.keySet()) outs16.put(v, buffer(2L * N));
                         for (var v : p32.keySet()) outs32.put(v, buffer(4L * N));
+                        for (var name : slang1.keySet()) slangOuts.put(name, new GpuBuffer[] {buffer(2L * N), buffer(4L * N)});
                         GpuReadback r16 = null, r32 = null;
                         var h16 = new LinkedHashMap<Variant, GpuReadback>();
                         var h32 = new LinkedHashMap<Variant, GpuReadback>();
+                        var hs = new LinkedHashMap<String, GpuReadback[]>();
                         try (var e = device.encoder()) {
                             e.upload(ga, QuantizedConformance.halfBytes(trial.a()));
                             e.upload(gw, trial.weights());
@@ -325,12 +360,21 @@ class CodegenHandPortProbe {
                             e.fill(ref32, 0x7FC00000);
                             for (var o : outs16.values()) e.fill(o, 0x7C017C01);
                             for (var o : outs32.values()) e.fill(o, 0x7F800001);
+                            for (var o : slangOuts.values()) { e.fill(o[0], 0x7C027C02); e.fill(o[1], 0x7F800002); }
                             g16.encode(e, ga, W, gw, ref16, SHAPE);
                             g32.encode(e, ga, W, gw, ref32, SHAPE);
+                            for (var en : slang1.entrySet()) {
+                                var o = slangOuts.get(en.getKey());
+                                checkSkinny1(en.getValue()[0], ga, gw, o[0]);
+                                checkSkinny1(en.getValue()[1], ga, gw, o[1]);
+                                en.getValue()[0].encode(e, ga, W, gw, o[0], SHAPE);
+                                en.getValue()[1].encode(e, ga, W, gw, o[1], SHAPE);
+                            }
                             for (var en : p16.entrySet()) dispatch(e, en.getValue(), en.getKey().name(), ga, gw, outs16.get(en.getKey()));
                             for (var en : p32.entrySet()) dispatch(e, en.getValue(), en.getKey().name() + ".f32", ga, gw, outs32.get(en.getKey()));
                             r16 = e.download(ref16);
                             r32 = e.download(ref32);
+                            for (var en : slangOuts.entrySet()) hs.put(en.getKey(), new GpuReadback[] {e.download(en.getValue()[0]), e.download(en.getValue()[1])});
                             for (var en : outs16.entrySet()) h16.put(en.getKey(), e.download(en.getValue()));
                             for (var en : outs32.entrySet()) h32.put(en.getKey(), e.download(en.getValue()));
                             try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
@@ -344,6 +388,26 @@ class CodegenHandPortProbe {
                         for (int i = 0; i < N; i++) if (Float.isInfinite(Float.float16ToFloat(f16.getShort(2 * i)))) inf16++;
                         if (nan != 0) failures.add("SKINNY's FP32 output has " + nan + " NaN in trial " + trial.name() + " (unwritten outputs or bad operands)");
                         report.append(String.format(Locale.ROOT, "slang-skinny | FP16 | %s | (reference; %d of %d outputs overflow FP16) | -%n", trial.name(), inf16, N));
+                        for (var en : hs.entrySet()) {
+                            var d16 = diff(e16, en.getValue()[0].bytes(), 2);
+                            var d32 = diff(e32, en.getValue()[1].bytes(), 4);
+                            report.append(String.format(Locale.ROOT, "%s | FP16 | %s | %d | %s%n", en.getKey(), trial.name(), d16.count(), d16.first()));
+                            report.append(String.format(Locale.ROOT, "%s | FP32 | %s | %d | %s%n", en.getKey(), trial.name(), d32.count(), d32.first()));
+                            if (d16.count() != 0) failures.add(en.getKey() + " FP16, " + trial.name() + ": " + d16.count() + " differ; " + d16.first());
+                            if (d32.count() != 0) failures.add(en.getKey() + " FP32, " + trial.name() + ": " + d32.count() + " differ; " + d32.first());
+                        }
+                        // the one-row entry against the hand port directly (FP16 and FP32), not only through SKINNY
+                        var hand = p16.keySet().stream().filter(v -> v.name().equals("hand-pragmas")).findFirst();
+                        if (hand.isPresent() && hs.containsKey("slang-skinny1")) {
+                            var d16 = diff(h16.get(hand.get()).bytes(), hs.get("slang-skinny1")[0].bytes(), 2);
+                            report.append(String.format(Locale.ROOT, "slang-skinny1 vs hand-pragmas | FP16 | %s | %d | %s%n", trial.name(), d16.count(), d16.first()));
+                            if (d16.count() != 0) failures.add("slang-skinny1 against hand-pragmas FP16, " + trial.name() + ": " + d16.count() + " differ");
+                            if (h32.containsKey(hand.get())) {
+                                var d32 = diff(h32.get(hand.get()).bytes(), hs.get("slang-skinny1")[1].bytes(), 4);
+                                report.append(String.format(Locale.ROOT, "slang-skinny1 vs hand-pragmas | FP32 | %s | %d | %s%n", trial.name(), d32.count(), d32.first()));
+                                if (d32.count() != 0) failures.add("slang-skinny1 against hand-pragmas FP32, " + trial.name() + ": " + d32.count() + " differ");
+                            }
+                        }
                         for (var v : p16.keySet()) {
                             var d16 = diff(e16, h16.get(v).bytes(), 2);
                             report.append(String.format(Locale.ROOT, "%s | FP16 | %s | %d | %s%n", v.name(), trial.name(), d16.count(), d16.first()));
@@ -357,11 +421,12 @@ class CodegenHandPortProbe {
                     } finally {
                         outs16.values().forEach(GpuBuffer::close);
                         outs32.values().forEach(GpuBuffer::close);
+                        for (var o : slangOuts.values()) { o[0].close(); o[1].close(); }
                     }
                 }
             }
         }
-        report.append(failures.isEmpty() ? "CODEGEN-EQUALITY verdict: every safe variant is bit-identical to SKINNY (FP16 and FP32 outputs, every trial)\n"
+        report.append(failures.isEmpty() ? "CODEGEN-EQUALITY verdict: every safe variant is bit-identical to SKINNY (FP16 and FP32 outputs, every trial), the one-row Slang entry included\n"
                 : "CODEGEN-EQUALITY verdict: NOT IDENTICAL\n" + String.join("\n", failures) + "\n");
         report.append('\n').append(pipes).append('\n');
         publish(report, "codegen-equality.txt");
@@ -370,8 +435,8 @@ class CodegenHandPortProbe {
 
     // --- A/B (timing window) ---------------------------------------------------------------------------------------
 
-    /** One arm of the A/B: SKINNY ({@code pipeline == null}) or a hand variant. */
-    record Arm(String name, String what, GpuComputePipeline pipeline, boolean safe) {}
+    /** One arm of the A/B: a QuantizedGemm route ({@code gemm}: SKINNY or the one-row entry) or a hand variant ({@code pipeline}). */
+    record Arm(String name, String what, QuantizedGemm gemm, GpuComputePipeline pipeline, boolean safe) {}
 
     @Test void ab() {
         int rounds = Integer.getInteger("phase3.codegen.rounds", 1);
@@ -390,22 +455,26 @@ class CodegenHandPortProbe {
         var notes = new StringBuilder();
         var results = new LinkedHashMap<String, List<Double>>();
         var identical = new LinkedHashMap<String, String>();
-        try (var g = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16)) {
+        try (var g = genericSkinny(Precision.FP16);
+             var one = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16)) {
             checkRoute(g);
             // every pipeline is compiled before any timing
             var arms = new ArrayList<Arm>();
-            var skinny = new Arm("slang-skinny", "generic SKINNY (Slang), the engine's route", null, true);
+            var skinny = new Arm("slang-skinny", "generic SKINNY (Slang; the route before Phase 3 step 3, dynamismlkernels.skinny1=false)", g, null, true);
             arms.add(skinny);
+            arms.add(new Arm("slang-skinny1", "the one-row Slang entry gemm_q_skinny1_q4k_h (the engine's route)", one, null, true));
             for (var v : variants(extraArms())) {
                 try {
-                    arms.add(new Arm(v.name(), v.what(), pipeline(v, false), v.safe()));
+                    arms.add(new Arm(v.name(), v.what(), null, pipeline(v, false), v.safe()));
                 } catch (RuntimeException ex) {
                     notes.append("arm ").append(v.name()).append(" dropped: it does not compile: ").append(ex.getMessage()).append('\n');
                 }
             }
-            arms.add(new Arm("slang-skinny-again", "generic SKINNY again (drift bracket)", null, true));
+            arms.add(new Arm("slang-skinny-again", "generic SKINNY again (drift bracket)", g, null, true));
             var maxThreads = new LinkedHashMap<String, Integer>();
-            for (var arm : arms) maxThreads.put(arm.name(), (arm.pipeline() == null ? g.skinnyPipeline(W, 1) : arm.pipeline()).limits().maxThreads());
+            for (var arm : arms)
+                maxThreads.put(arm.name(), (arm.pipeline() != null ? arm.pipeline() : arm.gemm() == one ? one.skinny1Pipeline(Format.Q4K, false)
+                        : g.skinnyPipeline(W, 1)).limits().maxThreads());
             var weightCopies = new ArrayList<GpuBuffer>();
             try (var ga = buffer(2L * K); var gc = buffer(2L * N)) {
                 for (int c = 0; c < copies; c++) weightCopies.add(buffer(packed.length));
@@ -425,7 +494,8 @@ class CodegenHandPortProbe {
                             var out = buffer(2L * N);
                             checks.add(out);
                             e.fill(out, 0x7C017C01);
-                            if (arm.pipeline() == null) g.encode(e, ga, W, weightCopies.getFirst(), out, SHAPE);
+                            if (arm.gemm() == one) checkSkinny1(one, ga, weightCopies.getFirst(), out);
+                            if (arm.pipeline() == null) arm.gemm().encode(e, ga, W, weightCopies.getFirst(), out, SHAPE);
                             else dispatch(e, arm.pipeline(), arm.name(), ga, weightCopies.getFirst(), out);
                             reads.add(e.download(out));
                         }
@@ -447,7 +517,7 @@ class CodegenHandPortProbe {
                             int[] next = {0};
                             Consumer<GpuCommandEncoder> call = e -> {
                                 var w = weightCopies.get(next[0]);
-                                if (arm.pipeline() == null) g.encode(e, ga, W, w, gc, SHAPE);
+                                if (arm.pipeline() == null) arm.gemm().encode(e, ga, W, w, gc, SHAPE);
                                 else dispatch(e, arm.pipeline(), arm.name(), ga, w, gc);
                                 next[0] = (next[0] + 1) % copies;
                             };
@@ -475,7 +545,7 @@ class CodegenHandPortProbe {
                 skinnyUs, s1, s2, 100 * (s2 / s1 - 1), llamaUs, skinnyUs - llamaUs));
         report.append("arm | us | vs SKINNY us | vs SKINNY % | share of the gap to llama.cpp closed | bit-identical\n");
         for (var en : results.entrySet()) {
-            if (en.getKey().startsWith("slang-skinny")) continue;
+            if (en.getKey().equals("slang-skinny") || en.getKey().equals("slang-skinny-again")) continue;
             double us = mean(en.getValue());
             report.append(String.format(Locale.ROOT, "%s | %.2f | %+.2f | %+.1f%% | %.0f%% | %s%n", en.getKey(), us, us - skinnyUs,
                     100 * (us / skinnyUs - 1), 100 * (skinnyUs - us) / (skinnyUs - llamaUs), identical.get(en.getKey())));
