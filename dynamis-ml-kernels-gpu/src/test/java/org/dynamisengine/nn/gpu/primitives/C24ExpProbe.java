@@ -121,35 +121,51 @@ class C24ExpProbe {
 
     // --- the arms ----------------------------------------------------------------------------------------------------
 
+    /** The C2.4 mapping an arm runs. */
+    private static final class R {
+        static final DecodeAttention.SharedKv OFF = DecodeAttention.SharedKv.OFF, ROWS = DecodeAttention.SharedKv.ROWS,
+                GROUPS = DecodeAttention.SharedKv.GROUPS;
+    }
+
     enum Arm {
-        SOFTWARE("software", false, true, null,
+        SOFTWARE("software", R.OFF, true, null,
                 "the shipped pipelines (DecodeAttention.metalStream / metalReduce, a group per query head): the kit's software exp (arm 1)"),
-        RECOMPILED("software-recompiled", false, false, null,
+        RECOMPILED("software-recompiled", R.OFF, false, null,
                 "the shipped MSL unchanged, compiled through the probe's path (control: same bits; its difference from arm 1 is the noise floor)"),
-        HW_FAST("hw-exp2-fast", false, false, "fast::exp2(x * 1.442695040888963f)",
+        HW_FAST("hw-exp2-fast", R.OFF, false, "fast::exp2(x * 1.442695040888963f)",
                 "fa_exp = x < -70 ? 0 : fast::exp2(x log2 e): the hardware exp2, llama.cpp's fast-math exp (arm 2; bits differ)"),
-        HW_PRECISE("hw-exp2-precise", false, false, "precise::exp2(x * 1.442695040888963f)", "fa_exp = x < -70 ? 0 : precise::exp2(x log2 e) (bits differ)"),
-        EXP_FREE("exp-free", false, false, "1.0f + x",
+        HW_PRECISE("hw-exp2-precise", R.OFF, false, "precise::exp2(x * 1.442695040888963f)", "fa_exp = x < -70 ? 0 : precise::exp2(x log2 e) (bits differ)"),
+        EXP_FREE("exp-free", R.OFF, false, "1.0f + x",
                 "fa_exp = x < -70 ? 0 : 1 + x: no exp at all (a timing floor for any exp; wrong values, no data-dependent branch in the kernel)"),
-        SHARED("shared-software", true, true, null,
+        SHARED("shared-software", R.ROWS, true, null,
                 "the shipped shared-KV-read pipelines (DecodeAttention.metalShared, a group per KV head serving its 4 query heads): the software exp"),
-        SHARED_RECOMPILED("shared-software-recompiled", true, false, null, "the shipped shared-KV MSL unchanged, compiled by the probe (control)"),
-        SHARED_HW_FAST("shared-hw-exp2-fast", true, false, "fast::exp2(x * 1.442695040888963f)", "the shared-KV kernel with the hardware exp2 (bits differ)"),
-        SHARED_EXP_FREE("shared-exp-free", true, false, "1.0f + x", "the shared-KV kernel with no exp at all (timing floor; wrong values)"),
-        SHARED_EXP3("shared-exp3", true, false, "fa_exp3(x)", EXP3, EXP3_LINE,
+        SHARED_RECOMPILED("shared-software-recompiled", R.ROWS, false, null, "the shipped shared-KV MSL unchanged, compiled by the probe (control)"),
+        SHARED_HW_FAST("shared-hw-exp2-fast", R.ROWS, false, "fast::exp2(x * 1.442695040888963f)", "the shared-KV kernel with the hardware exp2 (bits differ)"),
+        SHARED_EXP_FREE("shared-exp-free", R.ROWS, false, "1.0f + x", "the shared-KV kernel with no exp at all (timing floor; wrong values)"),
+        SHARED_V2("shared-v2-software", R.GROUPS, true, null,
+                "the shipped shared-KV-read pipelines in MLX's shape (DecodeAttention.metalShared GROUPS: 4 heads x NSG SIMD groups per KV head): the software exp"),
+        SHARED_V2_RECOMPILED("shared-v2-software-recompiled", R.GROUPS, false, null, "the shipped kvg4 MSL unchanged, compiled by the probe (control)"),
+        SHARED_V2_HW_FAST("shared-v2-hw-exp2-fast", R.GROUPS, false, "fast::exp2(x * 1.442695040888963f)", "the kvg4 kernel with the hardware exp2 (bits differ)"),
+        SHARED_V2_EXP_FREE("shared-v2-exp-free", R.GROUPS, false, "1.0f + x", "the kvg4 kernel with no exp at all (timing floor; wrong values)"),
+        SHARED_EXP3("shared-exp3", R.ROWS, false, "fa_exp3(x)", EXP3, EXP3_LINE,
                 "the shared-KV kernel with the candidate bit-identical exp (arm 3, test-only: one exponent add, k from the magic sum's bits; "
                         + "the same bits as the kit's exp on [-70, 0], NaN and below -70; exp3Identity)");
 
         final String label, body, what, prelude, line;
-        final boolean shared, shipped;
+        /** The mapping: one group per query head (OFF) or a shared KV read (ROWS: kv4; GROUPS: kvg4). */
+        final DecodeAttention.SharedKv route;
+        /** Whether the dispatch is one group per KV head (both shared reads). */
+        final boolean shared;
+        final boolean shipped;
 
-        Arm(String label, boolean shared, boolean shipped, String body, String what) {
-            this(label, shared, shipped, body, null, null, what);
+        Arm(String label, DecodeAttention.SharedKv route, boolean shipped, String body, String what) {
+            this(label, route, shipped, body, null, null, what);
         }
 
-        Arm(String label, boolean shared, boolean shipped, String body, String prelude, String line, String what) {
+        Arm(String label, DecodeAttention.SharedKv route, boolean shipped, String body, String prelude, String line, String what) {
             this.label = label;
-            this.shared = shared;
+            this.route = route;
+            this.shared = route != R.OFF;
             this.shipped = shipped;
             this.body = body;
             this.prelude = prelude;
@@ -234,7 +250,7 @@ class C24ExpProbe {
         var out = new EnumMap<Arm, Pipes>(Arm.class);
         for (Arm arm : arms) {
             if (arm.shared && rowsPerGroup != 1) throw new IllegalArgumentException(arm.label + ": the shared KV read runs one row per group");
-            var stream = arm.shared ? a.metalShared(D, nsg) : a.metalStream(D, nsg, rowsPerGroup);
+            var stream = arm.shared ? a.metalShared(D, nsg, arm.route) : a.metalStream(D, nsg, rowsPerGroup);
             out.put(arm, arm.shipped ? new Pipes(stream, reduce, arm.shared)
                     : new Pipes(compile(stream, arm, owned), compile(reduce, arm, owned), arm.shared));
         }
@@ -946,7 +962,7 @@ class C24ExpProbe {
         var owned = new ArrayList<GpuComputePipeline>();
         try (var a = DecodeAttention.create(device); var b0 = Devices.buffer(device, chunk); var b1 = Devices.buffer(device, chunk)) {
             var ex = new EnumMap<Backend, KernelBundle.Executable>(Backend.class);
-            ex.put(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, exp3Source(text(a.metalShared(D, 4))).getBytes(StandardCharsets.UTF_8)));
+            ex.put(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, exp3Source(text(a.metalShared(D, 4, DecodeAttention.SharedKv.ROWS))).getBytes(StandardCharsets.UTF_8)));
             var pipe = device.pipeline(probeDescriptor(new KernelBundle("phase3.c24exp.exp3", "test", ex), "c24_exp3_probe"));
             owned.add(pipe);
             for (var rg : ranges) {

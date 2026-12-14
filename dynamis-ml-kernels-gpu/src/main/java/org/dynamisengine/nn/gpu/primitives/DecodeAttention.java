@@ -38,12 +38,12 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
  *       see THIRD-PARTY-NOTICES). A group takes one or two rows of one NSG class ({@link #rowsPerGroup}, llama.cpp's
  *       tuned choice; the mapping is outside the contract). <b>The shared KV read</b> (Phase 3, 2026-12-14): with
  *       {@value #SHARED_HEADS} query heads per KV head, a group per (row, KV head) serves the KV head's
- *       {@value #SHARED_HEADS} query heads ({@code attn_decode_metal_*_kv4}), so each K and V load serves all of them;
- *       each head's arithmetic is unchanged, so are the bits. <b>Off by default</b>: measured slower than one group per
- *       query head at every depth (2026-12-14 standalone window: +0.98 to +5.5 ms/token from 1K to 32K keys; each SIMD
- *       group serializes 4 heads' work, at a quarter of the SIMD groups). {@code -Ddynamismlkernels.attention.sharedKv=true}
- *       runs it where its preconditions hold ({@link #sharedKvRefusal}: native Metal, SIMD width 32, the GQA factor, the
- *       shape); elsewhere one group per query head.
+ *       {@value #SHARED_HEADS} query heads, in one of two mappings ({@link SharedKv}); each head's arithmetic is
+ *       unchanged, so are the bits. <b>Off by default</b> ({@code -Ddynamismlkernels.attention.sharedKv}): the first
+ *       mapping measured slower at every depth (2026-12-14 standalone window: +0.98 to +5.5 ms/token from 1K to 32K
+ *       keys), and the second is not timed yet. Where opted in, it runs where its preconditions hold
+ *       ({@link #sharedKvRefusal}: native Metal, SIMD width 32, the GQA factor, the shape); elsewhere one group per
+ *       query head.
  *   <li><b>Fixed 32-wide subgroups</b> (Vulkan): the Slang kernels {@code attn_decode3_*}, one row per group.
  *   <li><b>Elsewhere</b> (MoltenVK, lavapipe): the portable Slang kernels {@code attn_decode3p_*}, without subgroup
  *       operations: a 32-thread workgroup per stream, exchanges through group memory, the same order.
@@ -85,20 +85,43 @@ public final class DecodeAttention implements AutoCloseable {
     public static final int SHARED_HEADS = 4;
 
     /**
-     * Group memory of the shared-KV-read stream kernel at head dimension {@code d} (64 or 128) and {@code nsg} streams, in
-     * bytes (attn_decode_metal.metal's SMEM with SHARED_KV): the 4 query rows, then per SIMD group its scores and O.
+     * Group memory of the shared-KV-read stream kernels at head dimension {@code d} (64 or 128) and {@code nsg} streams, in
+     * bytes (attn_decode_metal.metal's SMEM): the 4 query rows, then per SIMD group its scores and O. Both mappings take the
+     * same: the kv4 kernel's SIMD groups hold 4 rows each, the kvg4 kernel has 4 heads' SIMD groups of 1 row.
      */
     static long sharedKvGroupBytes(int d, int nsg) {
         int p = (d + 127) / 128 * 128, q = SHARED_HEADS;
         return 2L * (q * p + nsg * 4 * q * CHUNK + 2 * nsg * q * p);
     }
 
+    /** Threads per group of the shared-KV-read stream kernel: 32 NSG (kv4) or 4 x 32 NSG (kvg4). */
+    static int sharedKvGroupThreads(SharedKv mode, int nsg) { return mode == SharedKv.GROUPS ? SHARED_HEADS * 32 * nsg : 32 * nsg; }
+
+    /** The shared KV read's mappings (Phase 3, 2026-12-14); every one gives the same bits. */
+    enum SharedKv {
+        /** One group per query head (the shipped mapping; the default). */
+        OFF,
+        /** {@code attn_decode_metal_*_kv4}: the KV head's 4 query heads are the rows of each SIMD group (measured slower). */
+        ROWS,
+        /** {@code attn_decode_metal_*_kvg4} (MLX's sdpa_vector shape): 4 heads x NSG SIMD groups, one per (head, stream). */
+        GROUPS;
+
+        /** {@code off}/{@code false} (the default), {@code rows}, {@code groups}/{@code true}. */
+        static SharedKv parse(String v) {
+            return switch (v == null ? "off" : v.trim().toLowerCase(java.util.Locale.ROOT)) {
+                case "off", "false" -> OFF;
+                case "rows" -> ROWS;
+                case "groups", "true" -> GROUPS;
+                default -> throw new IllegalArgumentException("dynamismlkernels.attention.sharedKv must be off, rows or groups: " + v);
+            };
+        }
+    }
+
     /**
-     * Whether the Metal kernels share each KV head's loads among its query heads where that applies (heads =
-     * {@value #SHARED_HEADS} kvHeads and no forced rows per group): {@code dynamismlkernels.attention.sharedKv}, default
-     * false (measured slower, 2026-12-14); {@code true} opts in. Either gives the same bits.
+     * Which shared-KV-read mapping the Metal kernels take where it applies (heads = {@value #SHARED_HEADS} kvHeads and no
+     * forced rows per group): {@code dynamismlkernels.attention.sharedKv}, default off (not timed faster yet).
      */
-    static volatile boolean sharedKv = "true".equalsIgnoreCase(System.getProperty("dynamismlkernels.attention.sharedKv", "false"));
+    static volatile SharedKv sharedKv = SharedKv.parse(System.getProperty("dynamismlkernels.attention.sharedKv", "off"));
 
     private static Kernels parse(String name) {
         return name == null ? null : Kernels.valueOf(name.toUpperCase(java.util.Locale.ROOT));
@@ -206,8 +229,9 @@ public final class DecodeAttention implements AutoCloseable {
             if (sharesKv(heads, kvHeads, d, c.pageSize())) {
                 // a group per (row, KV head), serving the KV head's SHARED_HEADS query heads: one row per group
                 var block = ParameterLayout.of(METAL_KERNELS, "attn_decode_metal_" + d + "_1_1");
+                var mode = sharedKv;
                 for (var s : plan(keys, queries, window, 1)) {
-                    encoder.dispatch(metalShared(d, s.nsg()), buffers,
+                    encoder.dispatch(metalShared(d, s.nsg(), mode), buffers,
                             metalParams(block, heads, kvHeads, queries, keys, scale, c.pageSize(), window, s.first()),
                             new Dimensions(s.groups(), kvHeads, GROUPS), "attention.decode.v2");
                 }
@@ -255,7 +279,7 @@ public final class DecodeAttention implements AutoCloseable {
 
     /** Whether a pass of this shape runs the shared-KV-read kernels on this device ({@link #sharedKvRefusal} finds nothing). */
     boolean sharesKv(int heads, int kvHeads, int headDim, int pageSize) {
-        return sharedKvRefusal(fingerprint, kernels, heads, kvHeads, headDim, pageSize) == null;
+        return sharedKvRefusal(fingerprint, kernels, sharedKv, heads, kvHeads, headDim, pageSize) == null;
     }
 
     /**
@@ -263,26 +287,28 @@ public final class DecodeAttention implements AutoCloseable {
      * conformance test runs). The first that fails, or null where the route applies; a refused pass runs one group per
      * query head, with the same bits.
      * <ol>
-     *   <li><b>The switch:</b> {@code dynamismlkernels.attention.sharedKv} not {@code false}, and no forced rows per group.
+     *   <li><b>The switch:</b> {@code dynamismlkernels.attention.sharedKv} is {@code rows} or {@code groups} (default
+     *       {@code off}), and no forced rows per group.
      *   <li><b>Native Metal:</b> the device fingerprint's backend is Metal and the Metal implementation runs.
      *   <li><b>SIMD width 32:</b> the fingerprint's subgroup sizes are exactly 32 (the kernel's lanes and shuffles).
      *   <li><b>GQA factor:</b> {@value #SHARED_HEADS} query heads per KV head.
-     *   <li><b>Shape:</b> head dimension 64 or 128 (the built {@code _kv4} entries), and the device takes the kernel's
-     *       4 SIMD groups and its group memory ({@link #sharedKvGroupBytes}, at most 13,312 bytes: under half the 32 KiB
-     *       limit, so it is also created under Metal shader validation).
+     *   <li><b>Shape:</b> head dimension 64 or 128 (the built {@code _kv4} and {@code _kvg4} entries), and the device takes
+     *       the kernel's threads at NSG 4 ({@link #sharedKvGroupThreads}: 128 or 512) and its group memory
+     *       ({@link #sharedKvGroupBytes}, at most 13,312 bytes: under half the 32 KiB limit, so it is also created under
+     *       Metal shader validation).
      *   <li><b>Alignment:</b> pages hold a multiple of the 32-key chunk, so a chunk's keys of all 4 heads come from one
      *       page lookup (encode also requires it).
      * </ol>
      */
-    static String sharedKvRefusal(DeviceFingerprint fp, Kernels kernels, int heads, int kvHeads, int headDim, int pageSize) {
-        if (!sharedKv) return "switched off (dynamismlkernels.attention.sharedKv is not true)";
+    static String sharedKvRefusal(DeviceFingerprint fp, Kernels kernels, SharedKv mode, int heads, int kvHeads, int headDim, int pageSize) {
+        if (mode == null || mode == SharedKv.OFF) return "switched off (dynamismlkernels.attention.sharedKv is off)";
         if (rowsOverride != 0) return "rows per group forced (dynamismlkernels.attention.rowsPerGroup=" + rowsOverride + ")";
         if (fp.backend() != Backend.METAL || kernels != Kernels.METAL) return "not native Metal (" + fp.backend() + ", " + kernels + " kernels)";
         if (fp.minSubgroupSize() != 32 || fp.maxSubgroupSize() != 32)
             return "SIMD width not 32 (subgroups " + fp.minSubgroupSize() + " to " + fp.maxSubgroupSize() + ")";
         if (kvHeads <= 0 || heads != SHARED_HEADS * kvHeads) return "GQA factor not " + SHARED_HEADS + " (" + heads + " heads, " + kvHeads + " KV heads)";
         if (headDim != 64 && headDim != 128) return "head dimension " + headDim + " (the shared kernels: 64, 128)";
-        if (fp.maxGroupThreads() < 4 * 32 || fp.maxGroupSharedBytes() < sharedKvGroupBytes(headDim, 4))
+        if (fp.maxGroupThreads() < sharedKvGroupThreads(mode, 4) || fp.maxGroupSharedBytes() < sharedKvGroupBytes(headDim, 4))
             return "group size or memory (" + fp.maxGroupThreads() + " threads, " + fp.maxGroupSharedBytes() + " bytes)";
         if (pageSize <= 0 || pageSize % CHUNK != 0) return "page size " + pageSize + " not a multiple of " + CHUNK;
         return null;
@@ -368,9 +394,10 @@ public final class DecodeAttention implements AutoCloseable {
                 Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), SUBGROUPS)));
     }
 
-    /** The shared-KV-read stream kernel: a group per (row, KV head) serving its {@value #SHARED_HEADS} query heads. */
-    GpuComputePipeline metalShared(int d, int nsg) {
-        String name = "attn_decode_metal_" + d + "_" + nsg + "_kv" + SHARED_HEADS;
+    /** The shared-KV-read stream kernel of {@code mode}: a group per (row, KV head) serving its {@value #SHARED_HEADS} query heads. */
+    GpuComputePipeline metalShared(int d, int nsg, SharedKv mode) {
+        if (mode == SharedKv.OFF) throw new IllegalArgumentException("no shared-KV kernel when off");
+        String name = "attn_decode_metal_" + d + "_" + nsg + (mode == SharedKv.GROUPS ? "_kvg" : "_kv") + SHARED_HEADS;
         return pipelines.computeIfAbsent(name, key -> device.pipeline(METAL_KERNELS.pipeline(name, ATTEND,
                 Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16), SUBGROUPS)));
     }

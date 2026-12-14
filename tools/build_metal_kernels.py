@@ -2,7 +2,8 @@
 
 C2.4's Metal implementation (DecodeAttention) is llama.cpp's decode attention adapted to the contract
 (attn_decode_metal.metal, MIT; see THIRD-PARTY-NOTICES): stream kernels attn_decode_metal_{D}_{NSG}_{Q}, the shared-KV-read
-stream kernels attn_decode_metal_{D}_{NSG}_kv4 (D 64 and 128; a group per KV head serving its 4 query heads; Phase 3)
+stream kernels attn_decode_metal_{D}_{NSG}_kv4 (the KV head's 4 query heads as the rows of each SIMD group) and
+attn_decode_metal_{D}_{NSG}_kvg4 (4 heads x NSG SIMD groups, MLX's shape; both D 64 and 128, a group per KV head; Phase 3)
 and reduce kernels attn_decode_metal_reduce_{D}. C2.5's default-mode prefill (PrefillAttention) is MLX's steel attention adapted
 (attn_prefill_metal.metal, MIT): attn_prefill_metal_{D}_{aligned Q}{aligned K}{window}, with MLX's block shape per head
 dimension. Each entry is its template with its constants defined first. The manifest has the same form as ShaderBuild's,
@@ -36,6 +37,9 @@ for d in (64, 128, 256):
         name = f"attn_decode_metal_{d}_{nsg}_kv4"
         entries[name] = ("attn_decode_metal.metal", f"#define STREAM 1\n#define SHARED_KV 1\n#define DK {d}\n#define NSG {nsg}\n#define Q 4\n#define ENTRY {name}\n",
                          f"{32 * nsg},1,1", "q:0,k:1,v:2,partials:3,table:4", PARAMS)
+        name = f"attn_decode_metal_{d}_{nsg}_kvg4"
+        entries[name] = ("attn_decode_metal.metal", f"#define STREAM 1\n#define SHARED_V2 4\n#define DK {d}\n#define NSG {nsg}\n#define Q 1\n#define ENTRY {name}\n",
+                         f"{32 * nsg * 4},1,1", "q:0,k:1,v:2,partials:3,table:4", PARAMS)
     name = f"attn_decode_metal_reduce_{d}"
     entries[name] = ("attn_decode_metal.metal", f"#define REDUCE 1\n#define DK {d}\n#define ENTRY {name}\n", "1024,1,1", "partials:0,o:1", PARAMS)
 # MLX's choice for FP16 on this GPU family: BK = 32 below D 128, else 16; WN = 2 at D 256; WM = 4, BQ = 32.

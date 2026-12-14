@@ -318,18 +318,21 @@ abstract class DecodeAttentionConformance {
     }
 
     /**
-     * Phase 3 (2026-12-14): the shared KV read (a group per KV head serving its 4 query heads, {@code attn_decode_metal_*_kv4})
-     * equals the current Metal kernels (a group per query head) and the CPU twin bit for bit, at the Llama 3.1 8B shape
+     * Phase 3 (2026-12-14): both shared KV reads (a group per KV head serving its 4 query heads: as the rows of each SIMD
+     * group, {@code attn_decode_metal_*_kv4}, and as SIMD groups, {@code attn_decode_metal_*_kvg4}) equal the current
+     * Metal kernels (a group per query head) and the CPU twin bit for bit, at the Llama 3.1 8B shape
      * (32 query heads, 8 KV heads, D 128, 64-key pages): 1K to 32K keys at page (64) and chunk (32) edges and every NSG
      * threshold, decode rows, passes of 5 and 16 rows, passes straddling an NSG threshold, and a window. One fill of
      * 33,024 keys, truncated case by case (longest first). D 64 and 256 run in {@link #equalsTheTwin} with every mapping.
      */
     @Test void sharedKvReadEqualsTheCurrentKernelsAndTheTwin() {
-        var shared = new Mapping(DecodeAttention.Kernels.METAL, 0, true);
-        var current = new Mapping(DecodeAttention.Kernels.METAL, 0, false);
-        org.junit.jupiter.api.Assumptions.assumeTrue(mappings().contains(shared), "the Metal kernels");
-        shared.apply(() -> { try (var a = DecodeAttention.create(device)) { assertTrue(a.sharesKv(32, 8, 128, PAGE), "the shared route applies at 32/8 heads, D 128 on this device"); } });
-        current.apply(() -> { try (var a = DecodeAttention.create(device)) { assertTrue(!a.sharesKv(32, 8, 128, PAGE), "sharedKv=false restores the current kernels"); } });
+        var kv4 = new Mapping(DecodeAttention.Kernels.METAL, 0, DecodeAttention.SharedKv.ROWS);
+        var kvg4 = new Mapping(DecodeAttention.Kernels.METAL, 0, DecodeAttention.SharedKv.GROUPS);
+        var current = new Mapping(DecodeAttention.Kernels.METAL, 0);
+        org.junit.jupiter.api.Assumptions.assumeTrue(mappings().contains(kvg4), "the Metal kernels");
+        for (var m : List.of(kv4, kvg4))
+            m.apply(() -> { try (var a = DecodeAttention.create(device)) { assertTrue(a.sharesKv(32, 8, 128, PAGE), m + ": applies at 32/8 heads, D 128 on this device"); } });
+        current.apply(() -> { try (var a = DecodeAttention.create(device)) { assertTrue(!a.sharesKv(32, 8, 128, PAGE), "sharedKv=off runs the current kernels"); } });
         int[][] cases = {   // keys, rows, window; keys descending (the sequence is truncated)
             {33024, 1, 0}, {33024, 5, 0}, {32769, 1, 0}, {32768, 1, 0}, {32768, 16, 300}, {32767, 1, 0}, {16385, 1, 0}, {16384, 1, 0},
             {16383, 1, 0}, {8448, 1, 0}, {8193, 1, 0}, {8193, 5, 0}, {8192, 1, 0}, {8191, 1, 0}, {4352, 1, 0}, {4352, 16, 300},
@@ -342,13 +345,16 @@ abstract class DecodeAttentionConformance {
                 f.cache().truncate(f.sequence(), keys);
                 var q = queries(32, rows, 128, r.split());
                 short[][][] want = twinParallel(f, q, keys, window);
-                short[][][][] got = new short[2][][][];
-                shared.apply(() -> got[0] = run(f, q, window));
+                short[][][][] got = new short[3][][][];
+                kv4.apply(() -> got[0] = run(f, q, window));
+                kvg4.apply(() -> got[2] = run(f, q, window));
                 current.apply(() -> got[1] = run(f, q, window));
                 String what = "keys " + keys + " rows " + rows + " window " + window;
                 assertSame(want, got[1], keys, "current kernels vs the twin, " + what);
-                assertSame(want, got[0], keys, "shared KV read vs the twin, " + what);
-                assertSame(got[1], got[0], keys, "shared KV read vs the current kernels, " + what);
+                assertSame(want, got[0], keys, "shared KV read (kv4) vs the twin, " + what);
+                assertSame(got[1], got[0], keys, "shared KV read (kv4) vs the current kernels, " + what);
+                assertSame(want, got[2], keys, "shared KV read (kvg4) vs the twin, " + what);
+                assertSame(got[1], got[2], keys, "shared KV read (kvg4) vs the current kernels, " + what);
             }
         }
     }
@@ -452,13 +458,13 @@ abstract class DecodeAttentionConformance {
      * An implementation and mapping: the adapted Metal kernels with the shared KV read ({@code sharedKv}, where heads are
      * 4 per KV head) or forced rows per group (0: the table), or Slang.
      */
-    record Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup, boolean sharedKv) {
-        Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup) { this(kernels, rowsPerGroup, false); }
+    record Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup, DecodeAttention.SharedKv sharedKv) {
+        Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup) { this(kernels, rowsPerGroup, DecodeAttention.SharedKv.OFF); }
 
         void apply(Runnable body) {
             var kernels0 = DecodeAttention.kernelsOverride;
             int rows0 = DecodeAttention.rowsOverride;
-            boolean shared0 = DecodeAttention.sharedKv;
+            var shared0 = DecodeAttention.sharedKv;
             DecodeAttention.kernelsOverride = kernels;
             DecodeAttention.rowsOverride = rowsPerGroup;
             DecodeAttention.sharedKv = sharedKv;
@@ -475,15 +481,19 @@ abstract class DecodeAttentionConformance {
             return switch (kernels) {
                 case SLANG -> "slang";
                 case PORTABLE -> "portable";
-                case METAL -> sharedKv ? "metal, shared KV read (4 query heads per KV head; else rows by table)"
-                        : "metal, rows per group " + (rowsPerGroup == 0 ? "by table" : rowsPerGroup);
+                case METAL -> switch (sharedKv) {
+                    case ROWS -> "metal, shared KV read, heads as rows (kv4; 4 query heads per KV head, else rows by table)";
+                    case GROUPS -> "metal, shared KV read, heads as SIMD groups (kvg4; 4 query heads per KV head, else rows by table)";
+                    case OFF -> "metal, rows per group " + (rowsPerGroup == 0 ? "by table" : rowsPerGroup);
+                };
             };
         }
     }
 
     /** The mappings this device runs (the test is skipped when there are none). */
     List<Mapping> mappings() {
-        List<Mapping> all = List.of(new Mapping(DecodeAttention.Kernels.METAL, 0, true), new Mapping(DecodeAttention.Kernels.METAL, 0),
+        List<Mapping> all = List.of(new Mapping(DecodeAttention.Kernels.METAL, 0, DecodeAttention.SharedKv.GROUPS),
+                new Mapping(DecodeAttention.Kernels.METAL, 0, DecodeAttention.SharedKv.ROWS), new Mapping(DecodeAttention.Kernels.METAL, 0),
                 new Mapping(DecodeAttention.Kernels.METAL, 1), new Mapping(DecodeAttention.Kernels.METAL, 2),
                 new Mapping(DecodeAttention.Kernels.SLANG, 0), new Mapping(DecodeAttention.Kernels.PORTABLE, 0));
         List<Mapping> runs = new ArrayList<>();

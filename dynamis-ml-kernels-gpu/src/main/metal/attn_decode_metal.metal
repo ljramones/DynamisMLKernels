@@ -37,11 +37,14 @@
 //     (DecodeAttention.plan), and V loads past the group's last key read that key (weight 0);
 //   - NSG and the rows per group (Q) fixed per entry; static group memory of llama.cpp's dynamic size;
 //   - the reduce writes FP16 in DynamisMLKernels' [heads][rows][dim] layout;
-//   - the shared KV read (Phase 3, 2026-12-14; SHARED_KV): a group per (token row, KV head) whose Q rows are the KV head's
-//     Q query heads, so each K and V load serves Q query heads. Each row's arithmetic is that of the one-row kernel, so the
-//     bits are the same.
+//   - the shared KV read (Phase 3, 2026-12-14), two mappings, both a group per (token row, KV head); each query head's
+//     arithmetic is that of the one-row kernel, so the bits are the same:
+//       SHARED_KV: the group's Q rows are the KV head's Q query heads, so each K and V load of a SIMD group serves Q heads;
+//       SHARED_V2 (MLX's sdpa_vector shape): SHARED_V2 heads x NSG SIMD groups, SIMD group s serving query head
+//       kvHead SHARED_V2 + s / NSG and stream s % NSG with the one-row kernel's code and its own group memory; the heads'
+//       identical K and V loads meet in the core's cache.
 // tools/build_metal_kernels.py makes one file per entry, defining DK, NSG, Q and ENTRY (stream kernels: STREAM, and
-// SHARED_KV for the shared read) or DK and ENTRY (reduce kernels: REDUCE).
+// SHARED_KV or SHARED_V2 for the shared reads) or DK and ENTRY (reduce kernels: REDUCE).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -101,7 +104,7 @@ constant constexpr short SH  = 4*Q*C;                // group memory per SIMD gr
 // group memory in halves, as llama.cpp's fa_vec_smem: the query rows, per-SIMD-group scratch, per-SIMD-group results. The
 // shared-KV-read kernels reserve only the Q query rows the group reads (every SIMD group writes the same rows), which keeps
 // them at most half the device's 32 KiB, so they can be created under Metal shader validation
-#if defined(SHARED_KV)
+#if defined(SHARED_KV) || defined(SHARED_V2)
 constant constexpr int SMEM_Q = Q*PK;
 #else
 constant constexpr int SMEM_Q = Q*NSG*PK;
@@ -122,8 +125,16 @@ kernel void ENTRY(
         uint3   tgpig[[threadgroup_position_in_grid]],
         ushort  tiisg[[thread_index_in_simdgroup]],
         ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+#if defined(SHARED_V2)
+    // SIMD group sgitg: query head slot sgitg / NSG, stream sg = sgitg % NSG; each head slot has the one-row kernel's memory
+    threadgroup float4 shmem[SHARED_V2*SMEM/8];
+    const ushort sg = sgitg % NSG;
+    threadgroup half * shmem_f16 = (threadgroup half *) shmem + (sgitg/NSG)*SMEM;
+#else
     threadgroup float4 shmem[SMEM/8];
+    const ushort sg = sgitg;
     threadgroup half * shmem_f16 = (threadgroup half *) shmem;
+#endif
 
     const short iwg  = tgpig[2];
 
@@ -135,6 +146,11 @@ kernel void ENTRY(
     FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
         head[qq] = kvHead*Q + qq;
         row[qq]  = p.rowFirst + tgpig[0];
+#elif defined(SHARED_V2)
+    const uint  kvHead = tgpig[1];
+    FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
+        head[qq] = kvHead*SHARED_V2 + sgitg/NSG;
+        row[qq]  = p.rowFirst + tgpig[0]*Q + qq;
 #else
     const uint  kvHead = tgpig[1]/(p.heads/p.kvHeads);
     FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
@@ -148,9 +164,9 @@ kernel void ENTRY(
     const uint nfirst = n[0];
 
     threadgroup half4  * sq4 = (threadgroup half4  *) shmem_f16;                                    // the query rows
-    threadgroup float  * ss  = (threadgroup float  *) (shmem_f16 + SMEM_Q + sgitg*SH);              // scores, then weights
-    threadgroup float4 * ss4 = (threadgroup float4 *) (shmem_f16 + SMEM_Q + sgitg*SH);
-    threadgroup float4 * so4 = (threadgroup float4 *) (shmem_f16 + SMEM_Q + SMEM_S + 2*sgitg*Q*PV); // O per row
+    threadgroup float  * ss  = (threadgroup float  *) (shmem_f16 + SMEM_Q + sg*SH);                 // scores, then weights
+    threadgroup float4 * ss4 = (threadgroup float4 *) (shmem_f16 + SMEM_Q + sg*SH);
+    threadgroup float4 * so4 = (threadgroup float4 *) (shmem_f16 + SMEM_Q + SMEM_S + 2*sg*Q*PV);    // O per row
 
     so4 += tiisg;
 
@@ -190,8 +206,8 @@ kernel void ENTRY(
         const short tx = tiisg%NL;
         const short ty = tiisg/NL;
 
-        // loop over the keys: SIMD group sgitg of workgroup iwg is stream iwg NSG + sgitg
-        for (uint ic0 = iwg*NSG + sgitg; ; ic0 += NWG*NSG) {
+        // loop over the keys: SIMD group sg of workgroup iwg is stream iwg NSG + sg
+        for (uint ic0 = iwg*NSG + sg; ; ic0 += NWG*NSG) {
             const uint ic = ic0*C;
             if (ic >= nlast) {
                 break;
@@ -349,7 +365,7 @@ kernel void ENTRY(
 
     // parallel reduce (level 1)
     for (short r = NSG/2; r > 0; r >>= 1) {
-        if (sgitg < r) {
+        if (sg < r) {
             FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
                 const float S0 = ss[           2*qq + 0];
                 const float S1 = ss[r*(SH/2) + 2*qq + 0];
@@ -380,7 +396,7 @@ kernel void ENTRY(
     }
 
     // store the workgroup's partial: O interleaved by workgroup, then (S, M) after every row's O
-    if (sgitg == 0) {
+    if (sg == 0) {
         const uint nrows = p.queries*p.heads;
 
         device float4 * dst4 = (device float4 *) partials;
