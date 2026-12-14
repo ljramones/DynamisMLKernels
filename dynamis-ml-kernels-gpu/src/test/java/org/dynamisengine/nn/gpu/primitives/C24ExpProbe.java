@@ -1022,6 +1022,83 @@ class C24ExpProbe {
         assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
+    // --- residency (no timing) ---------------------------------------------------------------------------------------
+
+    /** A residency probe: each group counts itself in on entry (keeping the running maximum), stays a while, counts out. */
+    static String residencySource(int threads, int bytes) {
+        return """
+                #include <metal_stdlib>
+                using namespace metal;
+                #define TG_FLOATS %d
+                struct ResidencyParams { uint spin; };
+                kernel void residency(device atomic_uint * c [[buffer(0)]], constant ResidencyParams & p [[buffer(1)]],
+                        uint tid [[thread_index_in_threadgroup]]) {
+                    threadgroup float mem[TG_FLOATS];
+                    if (tid == 0) {
+                        const uint now = atomic_fetch_add_explicit(&c[0], 1u, memory_order_relaxed) + 1u;
+                        atomic_fetch_max_explicit(&c[1], now, memory_order_relaxed);
+                    }
+                    for (uint i = tid; i < TG_FLOATS; i += %d) mem[i] = float(i);
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    float acc = mem[(tid * 7u) %% TG_FLOATS];
+                    for (uint i = 0; i < p.spin; i++) acc = fma(acc, 1.0000001f, 0.5f);
+                    threadgroup_barrier(mem_flags::mem_threadgroup);
+                    if (tid == 0) atomic_fetch_sub_explicit(&c[0], 1u, memory_order_relaxed);
+                    if (acc == 1.25f) atomic_store_explicit(&c[2], as_type<uint>(acc), memory_order_relaxed);
+                }
+                """.formatted(bytes / 4, threads);
+    }
+
+    /**
+     * How many groups of each C2.4 mapping's size are resident on the GPU at once (no timing): a probe kernel with the
+     * mapping's threads per group and group memory (the stream kernels' own figures) counts the groups in flight with
+     * device atomics while each stays long enough to fill the GPU. It measures the occupancy that threads and group memory
+     * allow; the real kernels' registers may lower it further. 4,096 groups per configuration.
+     */
+    @Test void residency() {
+        record Shape(String name, int threads, int bytes, int groupsPerLayer) {}
+        var shapes = List.of(
+                new Shape("current NSG 4 (attn_decode_metal_128_4_1)", 128, 4096, 32 * 32),
+                new Shape("kv4 NSG 4 (attn_decode_metal_128_4_kv4)", 128, 13312, 8 * 32),
+                new Shape("kvg4 NSG 4 (attn_decode_metal_128_4_kvg4)", 512, 13312, 8 * 32),
+                new Shape("current NSG 1 (attn_decode_metal_128_1_1)", 32, 1024, 32 * 32),
+                new Shape("kv4 NSG 1 (attn_decode_metal_128_1_kv4)", 32, 4096, 8 * 32),
+                new Shape("kvg4 NSG 1 (attn_decode_metal_128_1_kvg4)", 128, 4096, 8 * 32));
+        var report = new StringBuilder("C24-RESIDENCY mapping | threads per group | group memory | groups per layer (decode) | max groups resident | "
+                + "SIMD groups resident | SIMD groups per layer\n");
+        var owned = new ArrayList<GpuComputePipeline>();
+        try (var counters = Devices.buffer(device, 4)) {
+            for (var sh : shapes) {
+                var ex = new EnumMap<Backend, KernelBundle.Executable>(Backend.class);
+                ex.put(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, residencySource(sh.threads(), sh.bytes()).getBytes(StandardCharsets.UTF_8)));
+                var layout = new BindingLayout(List.of(new BindingLayout.BufferBinding(0, Access.READ_WRITE, 16)), 4);
+                var pipe = device.pipeline(new PipelineDescriptor(new KernelBundle("phase3.c24.residency." + sh.threads() + "." + sh.bytes(), "test", ex),
+                        "residency", layout, new Dimensions(sh.threads(), 1, 1), Map.of(), Set.of(GpuCapabilities.FP32, GpuCapabilities.INT32), Set.of()));
+                owned.add(pipe);
+                long best = 0;
+                for (int trial = 0; trial < 3; trial++) {
+                    try (var e = device.encoder()) {
+                        e.fill(counters, 0);
+                        e.dispatch(pipe, Map.of(0, counters), ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(20_000).array(),
+                                new Dimensions(4096, 1, 1));
+                        var read = e.download(counters);
+                        Devices.run(device, e);
+                        int[] c = Devices.ints(read, 4);
+                        assertTrue(c[0] == 0, "every group counted out: " + c[0]);
+                        best = Math.max(best, c[1] & 0xFFFFFFFFL);
+                    }
+                }
+                int simdPerGroup = sh.threads() / 32;
+                report.append(String.format(Locale.ROOT, "C24-RESIDENCY %-44s | %4d | %6d | %5d | %5d | %5d | %5d%n", sh.name(), sh.threads(), sh.bytes(),
+                        sh.groupsPerLayer(), best, best * simdPerGroup, sh.groupsPerLayer() * simdPerGroup));
+                assertTrue(best > 0, sh.name() + ": no group counted");
+            }
+        } finally {
+            owned.forEach(GpuComputePipeline::close);
+        }
+        publish(report.toString(), "c24-residency.txt");
+    }
+
     // --- output ------------------------------------------------------------------------------------------------------
 
     void publish(String text, String file) {
