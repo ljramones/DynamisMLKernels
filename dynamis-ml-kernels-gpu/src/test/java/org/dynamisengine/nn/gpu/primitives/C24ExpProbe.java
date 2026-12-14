@@ -81,6 +81,9 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * Properties: {@code phase3.c24Exp=true} (required), {@code phase3.c24Exp.out} (a directory for reports and JSON lines),
  * {@code phase3.c24Exp.tag} (default {@code run}), {@code phase3.c24Exp.rounds} (default 15), {@code phase3.c24Exp.seconds}
  * (GPU seconds per arm per round, or per cell; default 0.4), {@code phase3.c24Exp.mode} ({@code encoders}, the default, or {@code cells}), {@code phase3.c24Exp.keys} (default {@code 4352,33024}), {@code phase3.c24Exp.rows} (default {@code 1,2}),
+ * {@code phase3.c24Exp.arms} (arm labels, the first the reference; default {@code software,software-recompiled,hw-exp2-fast,
+ * hw-exp2-precise,exp-free}; the shared-KV-read arms {@code shared-software}, {@code shared-software-recompiled},
+ * {@code shared-hw-exp2-fast}, {@code shared-exp-free} run one row per group, so only in 1-row cases),
  * {@code phase3.c24Exp.stride} (divergence: 1, every input, the default). Run with
  * {@code -Dcompute.metal.required=true -Dphase3.c24Exp=true -Dtest=C24ExpProbe#check} (or {@code #speed},
  * {@code #divergence}).
@@ -119,27 +122,49 @@ class C24ExpProbe {
     // --- the arms ----------------------------------------------------------------------------------------------------
 
     enum Arm {
-        SOFTWARE("software", null, "the shipped pipelines (DecodeAttention.metalStream / metalReduce): the kit's software exp (arm 1)"),
-        RECOMPILED("software-recompiled", null,
+        SOFTWARE("software", false, true, null,
+                "the shipped pipelines (DecodeAttention.metalStream / metalReduce, a group per query head): the kit's software exp (arm 1)"),
+        RECOMPILED("software-recompiled", false, false, null,
                 "the shipped MSL unchanged, compiled through the probe's path (control: same bits; its difference from arm 1 is the noise floor)"),
-        HW_FAST("hw-exp2-fast", "fast::exp2(x * 1.442695040888963f)",
+        HW_FAST("hw-exp2-fast", false, false, "fast::exp2(x * 1.442695040888963f)",
                 "fa_exp = x < -70 ? 0 : fast::exp2(x log2 e): the hardware exp2, llama.cpp's fast-math exp (arm 2; bits differ)"),
-        HW_PRECISE("hw-exp2-precise", "precise::exp2(x * 1.442695040888963f)", "fa_exp = x < -70 ? 0 : precise::exp2(x log2 e) (bits differ)"),
-        EXP_FREE("exp-free", "1.0f + x",
-                "fa_exp = x < -70 ? 0 : 1 + x: no exp at all (a timing floor for any exp; wrong values, no data-dependent branch in the kernel)");
+        HW_PRECISE("hw-exp2-precise", false, false, "precise::exp2(x * 1.442695040888963f)", "fa_exp = x < -70 ? 0 : precise::exp2(x log2 e) (bits differ)"),
+        EXP_FREE("exp-free", false, false, "1.0f + x",
+                "fa_exp = x < -70 ? 0 : 1 + x: no exp at all (a timing floor for any exp; wrong values, no data-dependent branch in the kernel)"),
+        SHARED("shared-software", true, true, null,
+                "the shipped shared-KV-read pipelines (DecodeAttention.metalShared, a group per KV head serving its 4 query heads): the software exp"),
+        SHARED_RECOMPILED("shared-software-recompiled", true, false, null, "the shipped shared-KV MSL unchanged, compiled by the probe (control)"),
+        SHARED_HW_FAST("shared-hw-exp2-fast", true, false, "fast::exp2(x * 1.442695040888963f)", "the shared-KV kernel with the hardware exp2 (bits differ)"),
+        SHARED_EXP_FREE("shared-exp-free", true, false, "1.0f + x", "the shared-KV kernel with no exp at all (timing floor; wrong values)");
 
         final String label, body, what;
+        final boolean shared, shipped;
 
-        Arm(String label, String body, String what) {
+        Arm(String label, boolean shared, boolean shipped, String body, String what) {
             this.label = label;
+            this.shared = shared;
+            this.shipped = shipped;
             this.body = body;
             this.what = what;
         }
 
         boolean software() { return body == null; }
+
+        static Arm of(String label) {
+            for (Arm a : values()) if (a.label.equals(label)) return a;
+            throw new IllegalArgumentException("no arm " + label);
+        }
     }
 
-    record Pipes(GpuComputePipeline stream, GpuComputePipeline reduce) {}
+    /** The arms of a run ({@code phase3.c24Exp.arms}, labels; default the exp study's five on the current kernels); the first is the reference. */
+    static List<Arm> arms() {
+        String v = System.getProperty("phase3.c24Exp.arms", "");
+        if (v.isBlank()) return List.of(Arm.SOFTWARE, Arm.RECOMPILED, Arm.HW_FAST, Arm.HW_PRECISE, Arm.EXP_FREE);
+        return Arrays.stream(v.split(",")).map(String::trim).filter(x -> !x.isEmpty()).map(Arm::of).toList();
+    }
+
+    /** A route's pipelines; {@code shared}: a group per KV head (grid y = KV heads), else per query head. */
+    record Pipes(GpuComputePipeline stream, GpuComputePipeline reduce, boolean shared) {}
 
     static String text(GpuComputePipeline p) {
         var ex = p.descriptor().kernel().executable(Backend.METAL);
@@ -169,11 +194,14 @@ class C24ExpProbe {
     }
 
     Map<Arm, Pipes> pipes(DecodeAttention a, int nsg, int rowsPerGroup, List<Arm> arms, List<GpuComputePipeline> owned) {
-        var stream = a.metalStream(D, nsg, rowsPerGroup);
         var reduce = a.metalReduce(D);
         var out = new EnumMap<Arm, Pipes>(Arm.class);
-        for (Arm arm : arms)
-            out.put(arm, arm == Arm.SOFTWARE ? new Pipes(stream, reduce) : new Pipes(compile(stream, arm, owned), compile(reduce, arm, owned)));
+        for (Arm arm : arms) {
+            if (arm.shared && rowsPerGroup != 1) throw new IllegalArgumentException(arm.label + ": the shared KV read runs one row per group");
+            var stream = arm.shared ? a.metalShared(D, nsg) : a.metalStream(D, nsg, rowsPerGroup);
+            out.put(arm, arm.shipped ? new Pipes(stream, reduce, arm.shared)
+                    : new Pipes(compile(stream, arm, owned), compile(reduce, arm, owned), arm.shared));
+        }
         return out;
     }
 
@@ -270,7 +298,7 @@ class C24ExpProbe {
         void call(GpuCommandEncoder e, Pipes p, Copy c) {
             try (var table = c.cache().table(c.sequence())) {
                 e.dispatch(p.stream(), Map.of(0, gq, 1, c.cache().keys(0), 2, c.cache().values(0), 3, partials, 4, table), streamParams,
-                        new Dimensions(1, HEADS, DecodeAttention.GROUPS), "attention.decode.v2");
+                        new Dimensions(1, p.shared() ? KV_HEADS : HEADS, DecodeAttention.GROUPS), "attention.decode.v2");
             }
             e.dispatch(p.reduce(), Map.of(0, partials, 1, go), reduceParams, new Dimensions(HEADS, rows, 1), "attention.combine.v2");
         }
@@ -343,7 +371,7 @@ class C24ExpProbe {
             Arm arm = en.getKey();
             short[] got = run(e -> dp.call(e, en.getValue(), c0), dp.go);
             var d = diff(viaEncode, got, rows);
-            report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | %-19s vs encode | %d of %d FP16 outputs differ (max %d ulp)%s%n", dp.name(),
+            report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | %-26s vs encode | %d of %d FP16 outputs differ (max %d ulp)%s%n", dp.name(),
                     arm.label, d.count(), got.length, d.maxUlp(), d.count() > 0 ? " [" + d.first() + "]" : ""));
             if (arm.software() && d.count() != 0) failures.add(dp.name() + ": " + arm.label + " differs from encode: " + d.first());
             if (!arm.software() && d.count() == 0) report.append("  (note: this arm gave encode's bits on this data)\n");
@@ -376,13 +404,14 @@ class C24ExpProbe {
             for (int keys : keys()) {
                 for (int rows : rows()) {
                     try (var dp = new Depth(a, keys, rows, r.split(), true)) {
-                        var pipes = pipes(a, dp.nsg, rows, List.of(Arm.values()), owned);
+                        var pipes = pipes(a, dp.nsg, rows, arms().stream().filter(x -> rows == 1 || !x.shared).toList(), owned);
                         report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | NSG %d, %d KV copies (%.1f MiB) | stream %s, local %s%n", dp.name(), dp.nsg,
-                                dp.copies.size(), dp.copies.size() * dp.kvBytes() / 1048576.0, pipes.get(Arm.SOFTWARE).stream().descriptor().entryPoint(),
-                                pipes.get(Arm.SOFTWARE).stream().descriptor().localSize()));
+                                dp.copies.size(), dp.copies.size() * dp.kvBytes() / 1048576.0,
+                                pipes.values().stream().map(x -> x.stream().descriptor().entryPoint()).distinct().toList(),
+                                pipes.values().iterator().next().stream().descriptor().localSize()));
                         for (var en : pipes.entrySet()) {
                             var l = en.getValue().stream().limits();
-                            report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | %-19s pipeline | stream: %d threads, width %d, group memory %d%n",
+                            report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | %-26s pipeline | stream: %d threads, width %d, group memory %d%n",
                                     dp.name(), en.getKey().label, l.maxThreads(), l.executionWidth(), l.groupSharedBytes()));
                         }
                         checkBits(a, dp, pipes, true, report, failures);
@@ -436,7 +465,7 @@ class C24ExpProbe {
      * arm's command-buffer GPU times summed, over its calls) and the median encoder's GPU microseconds per call.
      */
     Map<Arm, double[]> interleavedRound(Depth dp, Map<Arm, Pipes> pipes, List<Arm> order, double estimateUs, double seconds) {
-        int perArm = (int) Math.max(4, Math.ceil(seconds * 1e6 / (Math.max(1, estimateUs) * CALLS_PER_ENCODER)));
+        int perArm = (int) Math.max(4, Math.min(384 / order.size(), Math.ceil(seconds * 1e6 / (Math.max(1, estimateUs) * CALLS_PER_ENCODER))));
         int[] next = {0};
         var recorded = new ArrayList<GpuCommandEncoder>(perArm * order.size());
         var owner = new ArrayList<Arm>(perArm * order.size());
@@ -497,7 +526,8 @@ class C24ExpProbe {
         int rounds = Integer.getInteger("phase3.c24Exp.rounds", 15);
         double seconds = Double.parseDouble(System.getProperty("phase3.c24Exp.seconds", "0.4"));
         boolean byEncoder = !"cells".equals(System.getProperty("phase3.c24Exp.mode", "encoders"));
-        var arms = List.of(Arm.values());
+        var allArms = arms();
+        Arm ref = allArms.getFirst();
         var text = new StringBuilder("C24-EXP " + tag + ": GPU (command-buffer) microseconds per call (stream + reduce: one layer's C2.4), "
                 + rounds + " rounds, " + (byEncoder ? "arms interleaved encoder by encoder within each round (" + seconds + " s of GPU work per arm per round)"
                 : "one cell per arm per round (" + seconds + " s each), arms in forward order in even rounds and reversed in odd")
@@ -512,6 +542,8 @@ class C24ExpProbe {
             cases:
             for (int keys : keys()) {
                 for (int rows : rows()) {
+                    var arms = allArms.stream().filter(x -> rows == 1 || !x.shared).toList();
+                    if (!arms.contains(ref)) continue;
                     try (var dp = new Depth(a, keys, rows, r.split(), false)) {
                         var pipes = pipes(a, dp.nsg, rows, arms, owned);
                         var checks = new StringBuilder();
@@ -533,7 +565,7 @@ class C24ExpProbe {
                         if (firstCell) {   // the process's first timed cells, discarded
                             for (Arm arm : arms) {
                                 var c = cell(cycling(dp, pipes.get(arm)), estimate.get(arm), seconds);
-                                text.append(String.format(Locale.ROOT, "(discarded) %s | %-19s | gpu %8.3f | wall %8.3f | %d encoders%n", id, arm.label,
+                                text.append(String.format(Locale.ROOT, "(discarded) %s | %-26s | gpu %8.3f | wall %8.3f | %d encoders%n", id, arm.label,
                                         c.gpuUs(), c.wallUs(), c.encoders()));
                             }
                             firstCell = false;
@@ -545,7 +577,7 @@ class C24ExpProbe {
                             var order = new ArrayList<>(arms);
                             if (round % 2 == 1) java.util.Collections.reverse(order);
                             if (byEncoder) {
-                                var res = interleavedRound(dp, pipes, order, estimate.get(Arm.SOFTWARE), seconds);
+                                var res = interleavedRound(dp, pipes, order, estimate.get(ref), seconds);
                                 for (Arm arm : order) {
                                     double[] v = res.get(arm);
                                     gpu.get(arm).add(v[0]);
@@ -568,28 +600,28 @@ class C24ExpProbe {
                                 byEncoder ? "median-encoder GPU us per call" : "wall us per call"));
                         for (Arm arm : arms) {
                             double[] g = summary(gpu.get(arm)), w = summary(wall.get(arm));
-                            text.append(String.format(Locale.ROOT, "C24-EXP %s %s | %-19s | %8.3f [%8.3f, %8.3f] (%8.3f-%8.3f) | %8.3f [%8.3f, %8.3f] | %d | KV %.1f GB/s%n",
+                            text.append(String.format(Locale.ROOT, "C24-EXP %s %s | %-26s | %8.3f [%8.3f, %8.3f] (%8.3f-%8.3f) | %8.3f [%8.3f, %8.3f] | %d | KV %.1f GB/s%n",
                                     tag, id, arm.label, g[0], g[1], g[2], g[3], g[4], w[0], w[1], w[2], gpu.get(arm).size(), dp.kvBytes() / g[0] / 1e3));
                         }
-                        text.append(String.format(Locale.ROOT, "C24-EXP %s %s | software minus arm, paired per round | GPU us per call: median [min, max] (IQR) "
+                        text.append(String.format(Locale.ROOT, "C24-EXP %s %s | " + ref.label + " minus arm, paired per round | GPU us per call: median [min, max] (IQR) "
                                 + "| ms per token (x%d): median [min, max] | %% of software | n%n", tag, id, LAYERS));
                         for (Arm arm : arms) {
-                            if (arm == Arm.SOFTWARE) continue;
+                            if (arm == ref) continue;
                             var d = new ArrayList<Double>();
-                            for (int i = 0; i < rounds; i++) d.add(gpu.get(Arm.SOFTWARE).get(i) - gpu.get(arm).get(i));
+                            for (int i = 0; i < rounds; i++) d.add(gpu.get(ref).get(i) - gpu.get(arm).get(i));
                             double[] s = summary(d);
-                            double sw = summary(gpu.get(Arm.SOFTWARE))[0];
-                            text.append(String.format(Locale.ROOT, "C24-EXP %s %s | software - %-19s | %+7.3f [%+7.3f, %+7.3f] (%+7.3f..%+7.3f) | %+7.4f [%+7.4f, %+7.4f] | %+5.2f%% | %d%n",
+                            double sw = summary(gpu.get(ref))[0];
+                            text.append(String.format(Locale.ROOT, "C24-EXP %s %s | " + ref.label + " - %-26s | %+7.3f [%+7.3f, %+7.3f] (%+7.3f..%+7.3f) | %+7.4f [%+7.4f, %+7.4f] | %+5.2f%% | %d%n",
                                     tag, id, arm.label, s[0], s[1], s[2], s[3], s[4], s[0] * LAYERS / 1e3, s[1] * LAYERS / 1e3, s[2] * LAYERS / 1e3,
                                     100 * s[0] / sw, d.size()));
                             if (byEncoder) {
                                 var dm = new ArrayList<Double>();
-                                for (int i = 0; i < rounds; i++) dm.add(wall.get(Arm.SOFTWARE).get(i) - wall.get(arm).get(i));
+                                for (int i = 0; i < rounds; i++) dm.add(wall.get(ref).get(i) - wall.get(arm).get(i));
                                 double[] sm = summary(dm);
-                                text.append(String.format(Locale.ROOT, "C24-EXP %s %s | software - %-19s | (median-encoder measure) %+7.3f [%+7.3f, %+7.3f] (%+7.3f..%+7.3f) | %+7.4f ms per token%n",
+                                text.append(String.format(Locale.ROOT, "C24-EXP %s %s | " + ref.label + " - %-26s | (median-encoder measure) %+7.3f [%+7.3f, %+7.3f] (%+7.3f..%+7.3f) | %+7.4f ms per token%n",
                                         tag, id, arm.label, sm[0], sm[1], sm[2], sm[3], sm[4], sm[0] * LAYERS / 1e3));
                             }
-                            json.append(String.format(Locale.ROOT, "{\"tag\":\"%s\",\"keys\":%d,\"rows\":%d,\"diff\":\"software-%s\",\"median_us\":%s,\"min_us\":%s,\"max_us\":%s,"
+                            json.append(String.format(Locale.ROOT, "{\"tag\":\"%s\",\"keys\":%d,\"rows\":%d,\"diff\":\"" + ref.label + "-%s\",\"median_us\":%s,\"min_us\":%s,\"max_us\":%s,"
                                             + "\"q1_us\":%s,\"q3_us\":%s,\"median_ms_per_token\":%s,\"n\":%d}%n", tag, keys, rows, arm.label, num(s[0]), num(s[1]), num(s[2]),
                                     num(s[3]), num(s[4]), num(s[0] * LAYERS / 1e3), d.size()));
                         }
@@ -600,7 +632,7 @@ class C24ExpProbe {
             owned.forEach(GpuComputePipeline::close);
         }
         text.append("C24-EXP arms:\n");
-        for (Arm arm : Arm.values()) text.append("  ").append(arm.label).append(": ").append(arm.what).append('\n');
+        for (Arm arm : allArms) text.append("  ").append(arm.label).append(": ").append(arm.what).append('\n');
         text.append("C24-EXP cases: 1 row is decode (one row per group, the engine's plan); 2 rows is a two-row pass with two rows per group "
                 + "(attn_decode_metal_*_2: each K/V load serves both rows, so a group's exp work per byte doubles), a proxy for a group serving "
                 + "several query heads; its ms per token are x32 layers per pass of 2 rows\n");
