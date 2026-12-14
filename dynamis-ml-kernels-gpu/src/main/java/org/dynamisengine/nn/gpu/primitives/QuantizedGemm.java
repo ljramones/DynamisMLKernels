@@ -119,8 +119,18 @@ public final class QuantizedGemm implements AutoCloseable {
      * instance is created; tests set the field.
      */
     static volatile String skinny1Mode = System.getProperty("dynamismlkernels.skinny1", "true").trim().toLowerCase(java.util.Locale.ROOT);
+    /**
+     * The one-row entry's launch geometry (Phase 3 item 4, 2026-12-14): {@code dynamismlkernels.skinny1.geometry} {@code true}
+     * (the default) runs {@code gemm_q_skinny1g_*}, llama.cpp's mul_mv grid (64-thread groups of 2 column sets, n / 4
+     * groups) with the fixed tree as subgroup shuffles (the same adds, no group memory or barriers); {@code false} the
+     * 256-thread one-row entry with the group-memory tree. Thread mapping only: the same bits. Read when an instance is
+     * created; tests set the field.
+     */
+    static volatile String skinny1GeometryMode = System.getProperty("dynamismlkernels.skinny1.geometry", "true").trim().toLowerCase(java.util.Locale.ROOT);
     /** Columns per group of the one-row entry (the paired mapping: 8 column sets of 2), so n must be a multiple. */
     static final int SKINNY1_COLUMNS = 16;
+    /** Columns per group of the one-row entry in llama.cpp's geometry (2 column sets of 2). */
+    static final int SKINNY1G_COLUMNS = 4;
     /** k must be a multiple: 32 units of 32 elements, so every thread of a column set has a unit at every step. */
     static final int SKINNY1_K = 1024;
     /** A, W, C and the residual must start on 16 bytes (the uint4 views). */
@@ -150,9 +160,9 @@ public final class QuantizedGemm implements AutoCloseable {
         };
     }
 
-    /** The one-row entry for this format and output: gemm_q_skinny1_{q4k,q6k}[_h]. */
-    static String skinny1Kernel(QuantizedMatrix.Format format, Precision output) {
-        return "gemm_q_skinny1_" + (format == QuantizedMatrix.Format.Q6K ? "q6k" : "q4k") + (output == Precision.FP16 ? "_h" : "");
+    /** The one-row entry for this format, output and geometry: gemm_q_skinny1[g]_{q4k,q6k}[_h]. */
+    static String skinny1Kernel(QuantizedMatrix.Format format, Precision output, boolean geometry) {
+        return "gemm_q_skinny1" + (geometry ? "g" : "") + "_" + (format == QuantizedMatrix.Format.Q6K ? "q6k" : "q4k") + (output == Precision.FP16 ? "_h" : "");
     }
 
     /** The thread mapping's specialization (constant 4). */
@@ -186,6 +196,8 @@ public final class QuantizedGemm implements AutoCloseable {
     private final int threads;
     /** Whether this instance takes the one-row entry where a call fits ({@link #skinny1Compiles}): FP16 input too. */
     private final boolean skinny1;
+    /** Whether its one-row entry runs llama.cpp's geometry ({@link #skinny1GeometryMode}). */
+    private final boolean skinny1Geometry;
     private PipelineSet placeholders;
 
     private QuantizedGemm(GpuDevice device, List<Algorithm> algorithms, boolean fixedDispatches, Input input, Precision output) {
@@ -203,6 +215,7 @@ public final class QuantizedGemm implements AutoCloseable {
         this.layout = ParameterLayout.of(GemmF16.KERNELS, kernel(Algorithm.SKINNY, Input.FP16, Precision.FP32));
         this.threads = threadsFor(caps);
         this.skinny1 = input == Input.FP16 && algorithms.contains(Algorithm.SKINNY) && skinny1Compiles(device.adapter().backend(), caps, threads);
+        this.skinny1Geometry = !"false".equals(skinny1GeometryMode);
     }
 
     /** This instance's thread mapping: threads per output of every quantized GEMV (32 paired, or 16). */
@@ -210,6 +223,9 @@ public final class QuantizedGemm implements AutoCloseable {
 
     /** Whether this instance takes the one-row entry for the calls that fit it ({@link #path}). */
     boolean skinny1Route() { return skinny1; }
+
+    /** Whether this instance's one-row entry runs llama.cpp's geometry ({@link Path#SKINNY1G}) rather than {@link Path#SKINNY1}. */
+    boolean skinny1Geometry() { return skinny1Geometry; }
 
     /**
      * Both algorithms, selected for the shape and packed weights by {@link #algorithm(Shape, QuantizedMatrix)}.
@@ -404,9 +420,9 @@ public final class QuantizedGemm implements AutoCloseable {
                 .u32("qparams", w.parameterOffset() / 4).u32("qhigh", w.highOffset() / 4).bytes();
         var bindings = Map.of(0, a, 1, packed, 2, c, 3, bias, 4, gate, 5, residual);
         // the one-row entry keeps the generic kernels' six slots and parameter block (a replay edits it as it does SKINNY)
-        if (path == Path.SKINNY1)
-            return encoder.dispatch(skinny1Pipeline(w.format(), epilogue.residual()), bindings, params,
-                    new Dimensions(s.n() / SKINNY1_COLUMNS, 1, 1), path.label(w.format()));
+        if (path == Path.SKINNY1 || path == Path.SKINNY1G)
+            return encoder.dispatch(skinny1Pipeline(w.format(), epilogue.residual(), path == Path.SKINNY1G), bindings, params,
+                    new Dimensions(s.n() / (path == Path.SKINNY1G ? SKINNY1G_COLUMNS : SKINNY1_COLUMNS), 1, 1), path.label(w.format()));
         String variantNow = run == Algorithm.SKINNY && input == Input.FP16 ? skinnyTree(threads, rowsTier(s.m())) : "";
         var groups = run == Algorithm.SKINNY ? new Dimensions(Math.ceilDiv(s.n(), skinnyColumns(threads, variantNow)), Math.ceilDiv(s.m(), rowsTier(s.m())), s.batch())
                 : new Dimensions(Math.ceilDiv(s.n(), TILE), Math.ceilDiv(s.m(), TILE), s.batch());
@@ -421,6 +437,8 @@ public final class QuantizedGemm implements AutoCloseable {
         SKINNY,
         /** The one-row SKINNY entry (gemm_q_skinny1_body.slang): the generic SKINNY's bits. */
         SKINNY1,
+        /** The one-row SKINNY entry in llama.cpp's launch geometry (gemm_q_skinny1g_*): the same bits. */
+        SKINNY1G,
         /** The fixed packed down kernel (gemm_q#k_down). */
         PACKED_DOWN,
         /** The fixed packed K/V kernel (gemm_q#k_kv). */
@@ -433,6 +451,7 @@ public final class QuantizedGemm implements AutoCloseable {
                 case TILED -> "qgemm.tiled";
                 case SKINNY -> "qgemm.skinny";
                 case SKINNY1 -> "qgemm.skinny1." + q;
+                case SKINNY1G -> "qgemm.skinny1g." + q;
                 case PACKED_DOWN -> "qgemm.skinny." + q + ".down";
                 case PACKED_KV -> "qgemm.skinny." + q + ".kv";
             };
@@ -445,6 +464,7 @@ public final class QuantizedGemm implements AutoCloseable {
      * Q4_K or Q6_K, n a multiple of {@value #SKINNY1_COLUMNS} and k of {@value #SKINNY1_K}, no bias, activation or gate
      * (the residual and any alpha and beta are kept), A, W, C and the residual on {@value #SKINNY1_ALIGNMENT} bytes, and
      * SKINNY's group-memory tree at one row (a forced tree variant keeps the generic kernel); else the generic SKINNY.
+     * The one-row entry is {@link Path#SKINNY1G} where the instance runs llama.cpp's geometry ({@link #skinny1Geometry}).
      * {@code residual} may be null without the residual epilogue.
      */
     Path path(GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, GpuBuffer c, Shape s, Epilogue epilogue, GpuBuffer residual) {
@@ -459,13 +479,16 @@ public final class QuantizedGemm implements AutoCloseable {
                 && skinnyTree(threads, 1).isEmpty()
                 && a.offset() % SKINNY1_ALIGNMENT == 0 && packed.offset() % SKINNY1_ALIGNMENT == 0 && c.offset() % SKINNY1_ALIGNMENT == 0
                 && (!epilogue.residual() || residual.offset() % SKINNY1_ALIGNMENT == 0))
-            return Path.SKINNY1;
+            return skinny1Geometry ? Path.SKINNY1G : Path.SKINNY1;
         return Path.SKINNY;
     }
 
-    /** The one-row entry for this format, this instance's output and the epilogue, compiled once (probes: its limits). */
-    GpuComputePipeline skinny1Pipeline(QuantizedMatrix.Format format, boolean residual) {
-        String name = skinny1Kernel(format, output);
+    /** The one-row entry for this format, this instance's output and geometry and the epilogue, compiled once (probes: its limits). */
+    GpuComputePipeline skinny1Pipeline(QuantizedMatrix.Format format, boolean residual) { return skinny1Pipeline(format, residual, skinny1Geometry); }
+
+    /** The one-row entry for this format, this instance's output, the geometry and the epilogue, compiled once. */
+    GpuComputePipeline skinny1Pipeline(QuantizedMatrix.Format format, boolean residual, boolean geometry) {
+        String name = skinny1Kernel(format, output, geometry);
         return pipelines.computeIfAbsent("SKINNY1/" + name + "/" + residual, key -> device.pipeline(GemmF16.KERNELS.pipeline(name, ACCESSES,
                 types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE), Map.of("RESIDUAL", residual ? 1 : 0))));
     }

@@ -53,18 +53,21 @@ class FastRouteRefusalTest {
         return Set.copyOf(s);
     }
 
-    String savedNorms, savedSkinny1, savedVariant;
+    String savedNorms, savedSkinny1, savedGeometry, savedVariant;
     int savedThreads;
 
     @BeforeEach void save() {
         savedNorms = Norms.fastMode; savedSkinny1 = QuantizedGemm.skinny1Mode; savedVariant = QuantizedGemm.skinnyVariant;
+        savedGeometry = QuantizedGemm.skinny1GeometryMode;
         savedThreads = QuantizedGemm.threadsOverride;
         // the defaults, whatever this JVM's properties say
         Norms.fastMode = "true"; QuantizedGemm.skinny1Mode = "true"; QuantizedGemm.skinnyVariant = null; QuantizedGemm.threadsOverride = 0;
+        QuantizedGemm.skinny1GeometryMode = "true";
     }
 
     @AfterEach void restore() {
         Norms.fastMode = savedNorms; QuantizedGemm.skinny1Mode = savedSkinny1; QuantizedGemm.skinnyVariant = savedVariant;
+        QuantizedGemm.skinny1GeometryMode = savedGeometry;
         QuantizedGemm.threadsOverride = savedThreads;
     }
 
@@ -176,11 +179,26 @@ class FastRouteRefusalTest {
 
     @Test void skinny1WhenEveryPreconditionHolds() {
         assertTrue(QuantizedGemm.skinny1Fits(Backend.METAL, apple(), 32));
+        // llama.cpp's launch geometry, the default (Phase 3 item 4)
+        assertEquals("gemm_q_skinny1g_q4k_h", gemv(Backend.METAL, apple(), ROW));
+        assertEquals("gemm_q_skinny1g_q6k_h", gemv(Backend.METAL, apple(), Call.of(Format.Q6K, 1, 64, 4096)));
+        assertEquals("gemm_q_skinny1g_q4k_h", gemv(Backend.METAL, apple(), ROW.with(Epilogue.NONE.withResidual())), "the residual is kept");
+        assertEquals("gemm_q_skinny1g_q4k_h", gemv(Backend.METAL, apple(), ROW.with(GemmF16.Shape.ofTransposedB(1, 64, 4096, 0.5f, 0.25f))), "alpha and beta are kept");
+        assertEquals("gemm_q_skinny1g_q4k_h", gemv(Backend.METAL, apple(), ROW.offsets(16, 32, 48, 64)), "16-byte offsets");
+        // and the 256-thread entry where the geometry is switched off
+        QuantizedGemm.skinny1GeometryMode = "false";
         assertEquals("gemm_q_skinny1_q4k_h", gemv(Backend.METAL, apple(), ROW));
         assertEquals("gemm_q_skinny1_q6k_h", gemv(Backend.METAL, apple(), Call.of(Format.Q6K, 1, 64, 4096)));
-        assertEquals("gemm_q_skinny1_q4k_h", gemv(Backend.METAL, apple(), ROW.with(Epilogue.NONE.withResidual())), "the residual is kept");
-        assertEquals("gemm_q_skinny1_q4k_h", gemv(Backend.METAL, apple(), ROW.with(GemmF16.Shape.ofTransposedB(1, 64, 4096, 0.5f, 0.25f))), "alpha and beta are kept");
-        assertEquals("gemm_q_skinny1_q4k_h", gemv(Backend.METAL, apple(), ROW.offsets(16, 32, 48, 64)), "16-byte offsets");
+    }
+
+    @Test void skinny1RefusalsHoldInBothGeometries() {
+        for (String geometry : new String[] {"true", "false"}) {
+            QuantizedGemm.skinny1GeometryMode = geometry;
+            refused(Backend.VULKAN, apple(), ROW, "geometry " + geometry + ", off native Metal");
+            refused(Backend.METAL, caps(4, 32, FEATURES, 1024), ROW, "geometry " + geometry + ", SIMD width 4 to 32");
+            refused(Backend.METAL, apple(), Call.of(Format.Q4K, 1, 40, 4096), "geometry " + geometry + ", n % 16 = 8");
+            refused(Backend.METAL, apple(), ROW.offsets(4, 0, 0, 0), "geometry " + geometry + ", A on 4 bytes");
+        }
     }
 
     @Test void skinny1RefusedOffNativeMetal() {
@@ -253,7 +271,7 @@ class FastRouteRefusalTest {
 
     @Test void skinny1RoutesTheSameInFastExactMode() {
         var exact = new KitOptions(true, false);
-        assertEquals("gemm_q_skinny1_q4k_h", exact.call(() -> gemv(Backend.METAL, apple(), ROW)));
+        assertEquals("gemm_q_skinny1g_q4k_h", exact.call(() -> gemv(Backend.METAL, apple(), ROW)));
         exact.run(() -> refused(Backend.VULKAN, apple(), ROW, "fast exact, off native Metal"));
     }
 

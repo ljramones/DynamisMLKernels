@@ -61,7 +61,7 @@ build.
 | Fast route | Generic kernel | Device preconditions | Call preconditions | Switch | Equality test |
 |---|---|---|---|---|---|
 | `Norms`: `norm_rms_fast_*` | `norm_*` | native Metal; SIMD width 32; subgroup basic and shuffle; 256-thread groups | RMSNorm, no residual, n ≤ 4,096 | `-Ddynamismlkernels.norms.fast=false` | `InferenceConformance.fastRmsNormEqualsThePortableKernel` |
-| `QuantizedGemm`: `gemm_q_skinny1_*` | `gemm_q_skinny*` | native Metal; SIMD width 32; subgroup shuffle; 256-thread groups; the paired mapping (not the 16 × 1 override) | FP16 activations; one row of one matrix; Q4_K or Q6_K; n % 16 == 0, k % 1024 == 0; no bias, activation or gate; A, W, C and the residual on 16 bytes; SKINNY's group-memory tree (no forced variant) | `-Ddynamismlkernels.skinny1=false` | `QuantizedConformance.skinny1EqualsTheGenericSkinny`, `CodegenHandPortProbe#equality` |
+| `QuantizedGemm`: `gemm_q_skinny1g_*` (default) or `gemm_q_skinny1_*` | `gemm_q_skinny*` | native Metal; SIMD width 32; subgroup shuffle; 256-thread groups; the paired mapping (not the 16 × 1 override) | FP16 activations; one row of one matrix; Q4_K or Q6_K; n % 16 == 0, k % 1024 == 0; no bias, activation or gate; A, W, C and the residual on 16 bytes; SKINNY's group-memory tree (no forced variant) | `-Ddynamismlkernels.skinny1=false`; `-Ddynamismlkernels.skinny1.geometry=false` picks `gemm_q_skinny1_*` | `QuantizedConformance.skinny1EqualsTheGenericSkinny` (both geometries), `CodegenHandPortProbe#equality` |
 
 - **`force` (tests only):** each switch also takes `force`. It compiles the route on devices whose reported subgroup
   sizes merely include 32 (MoltenVK reports 4 to 32), to run its SPIR-V where the hardware's subgroups are 32 wide. The
@@ -438,13 +438,19 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
         replay edits it as it does SKINNY. Rebound regions must stay on 16 bytes.
       - Only the code differs. A and W are read through 16-byte views, and the scale decode stays in registers. Each
         unit is straight-line, the residual is a specialization constant, and K is a run-time loop bound.
+      - **Launch geometry** (Phase 3 item 4): by default the entry runs llama.cpp's mul_mv grid,
+        `gemm_q_skinny1g_{q4k,q6k}[_h]`. Groups are 64 threads (2 column sets of 2 columns), so there are n / 4 of
+        them. The fixed tree runs as subgroup shuffles with the same adds, without group memory or barriers.
+        `-Ddynamismlkernels.skinny1.geometry=false` runs the 256-thread entry with the group-memory tree. Both give the
+        same bits.
     - **`gemm_q_skinny*`** runs every other case and every other device. The fixed packed K/V and down kernels still
       come first on the fixed-dispatch route.
     - **Disabling:** `-Ddynamismlkernels.skinny1=false` runs the generic SKINNY everywhere. The dispatch label tells the
-      two apart: `qgemm.skinny1.q4k` or `.q6k`, against `qgemm.skinny`.
+      kernels apart: `qgemm.skinny1g.q4k` or `.q6k` (llama.cpp's geometry), `qgemm.skinny1.q4k` or `.q6k`, and the
+      generic `qgemm.skinny`.
     - **Verified:** `QuantizedConformance.skinny1EqualsTheGenericSkinny` compares the two byte for byte. It covers the
-      engine's shapes, FP16 and FP32 C, both modes and the fallback cases. `CodegenHandPortProbe#equality` also
-      compares the entry with the hand-written MSL port at the o shape.
+      engine's shapes, both launch geometries, FP16 and FP32 C, both modes and the fallback cases.
+      `CodegenHandPortProbe#equality` also compares the entry with the hand-written MSL port at the o shape.
   - **Checks:** every mapping must equal the order's CPU twin bit for bit (`C21OrderTest`,
     `QuantizedConformance#skinnyEveryMappingEqualsTheC21Order`, and the fixed-kernel tests in every mapping). That
     lets a mapping change without re-qualifying the order.

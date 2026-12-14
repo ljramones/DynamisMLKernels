@@ -16,6 +16,15 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 class MetalQuantizedTest extends QuantizedConformance {
     @Override protected GpuProvider provider() { return new org.dynamisengine.gpu.metal.MetalProvider(); }
 
+    /**
+     * The label of a SKINNY call that fits the one-row entry: qgemm.skinny1g (llama.cpp's geometry) or qgemm.skinny1 where
+     * the instance runs the entry (Phase 3), else the generic qgemm.skinny.
+     */
+    static String oneRowLabel(QuantizedGemm g, QuantizedMatrix.Format format) {
+        if (!g.skinny1Route()) return "qgemm.skinny";
+        return (g.skinny1Geometry() ? "qgemm.skinny1g." : "qgemm.skinny1.") + (format == QuantizedMatrix.Format.Q6K ? "q6k" : "q4k");
+    }
+
     /** In every thread mapping the device has. */
     @Test void packedDownMatchesFixedOrderWithResidual() { forEachMapping(this::packedDownMatchesFixedOrderWithResidualInMapping); }
 
@@ -55,7 +64,7 @@ class MetalQuantizedTest extends QuantizedConformance {
                     exact.encode(e, a, weights, w, c, shape, epilogue, null, null, r);
                     String label = format == QuantizedMatrix.Format.Q4K ? "qgemm.skinny.q4k.down" : "qgemm.skinny.q6k.down";
                     // the forced SKINNY instance: the one-row entry where it runs (Phase 3; the paired mapping), else the generic kernel
-                    String stockLabel = forced.skinny1Route() ? "qgemm.skinny1." + (format == QuantizedMatrix.Format.Q4K ? "q4k" : "q6k") : "qgemm.skinny";
+                    String stockLabel = oneRowLabel(forced, format);
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
                         // fast exact (contract v2 C2.8): reproducible mode runs C2.1 at one row, here the packed kernel
@@ -108,7 +117,7 @@ class MetalQuantizedTest extends QuantizedConformance {
                     // SKINNY at this shape outside the packed kernel (the forced instance, and alpha 0.5): the one-row entry
                     // where it runs (Phase 3; the paired mapping), else the generic kernel
                     assertEquals(auto.skinny1Route(), stock.skinny1Route());
-                    String one = auto.skinny1Route() ? "qgemm.skinny1." + (format == QuantizedMatrix.Format.Q4K ? "q4k" : "q6k") : "qgemm.skinny";
+                    String one = oneRowLabel(auto, format);
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
                         // fast exact (contract v2 C2.8): reproducible mode runs C2.1 at one row, here the packed kernel
@@ -173,8 +182,8 @@ class MetalQuantizedTest extends QuantizedConformance {
                     var sep = e.download(separate);
                     String label = vFormat == QuantizedMatrix.Format.Q4K ? "qgemm.qkv.q4v" : "qgemm.qkv.q6v";
                     // the three SKINNY dispatches take the one-row entry where it runs (Phase 3): the generic SKINNY's bits
-                    String qLabel = stock.skinny1Route() ? "qgemm.skinny1.q4k" : "qgemm.skinny";
-                    String vLabel = !stock.skinny1Route() ? "qgemm.skinny" : vFormat == QuantizedMatrix.Format.Q4K ? "qgemm.skinny1.q4k" : "qgemm.skinny1.q6k";
+                    String qLabel = oneRowLabel(stock, QuantizedMatrix.Format.Q4K);
+                    String vLabel = oneRowLabel(stock, vFormat);
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
                         assertEquals(List.of(label, label, qLabel, qLabel, vLabel),
@@ -291,8 +300,14 @@ class MetalQuantizedTest extends QuantizedConformance {
                         try (var done = device.queue().submit(read)) { assertTrue(done.await(WAIT)); }
                         assertArrayEquals(new byte[Math.toIntExact(c.bytes())], original.bytes());
                         var out = ByteBuffer.wrap(edited.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
+                        // the replayed grid is one group: the columns one group of the recorded kernel computes (the one-row
+                        // entry in llama.cpp's geometry 4, the 256-thread entry 16, the generic SKINNY its mapping's)
+                        var path = policy.path(a, w, replacement, dst, shape, ep, ones);
+                        int columns = path == QuantizedGemm.Path.SKINNY1G ? QuantizedGemm.SKINNY1G_COLUMNS
+                                : path == QuantizedGemm.Path.SKINNY1 ? QuantizedGemm.SKINNY1_COLUMNS
+                                : QuantizedGemm.skinnyColumns(QuantizedGemm.threadsFor(device.capabilities()));
                         for (int i = 0; i < w.rows(); i++)
-                            assertEquals(i < QuantizedGemm.skinnyColumns(QuantizedGemm.threadsFor(device.capabilities())) ? expected[0] : (short) 0xc200, out.get(i));
+                            assertEquals(i < columns ? expected[0] : (short) 0xc200, out.get(i), path + ": column " + i);
                     }
                 }
             }

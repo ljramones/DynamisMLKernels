@@ -47,8 +47,10 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  *   <li>{@code head}: the final RMS norm, the head 128256 x 4096 Q6_K (FP32 logits, the engine's m = 1 head instance),
  *       then the sampler's draw (C2.7, T 0.7 over the whole vocabulary, as BenchRun's decode).
  * </ul>
- * Arms ({@code phase3.level2.arms}, default {@code generic,skinny1}): {@code generic} creates its QuantizedGemm instances
- * with {@code dynamismlkernels.skinny1=false}, {@code skinny1} with the one-row entry. Each arm's GEMV is also timed
+ * Arms ({@code phase3.level2.arms}, default {@code generic,skinny1,skinny1g}): {@code generic} creates its QuantizedGemm
+ * instances with {@code dynamismlkernels.skinny1=false}, {@code skinny1} with the 256-thread one-row entry
+ * ({@code dynamismlkernels.skinny1.geometry=false}), {@code skinny1g} with the entry in llama.cpp's launch geometry (Phase 3
+ * item 4, the default route). Each arm's GEMV is also timed
  * alone ({@code standalone}, the same harness). Before any timing every arm's sequence runs once and its outputs must
  * equal the first arm's byte for byte, and each GEMV's path is checked.
  * <p>
@@ -58,7 +60,8 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * order rotated by the rep; command buffers are submitted back to back in batches ({@code phase3.level2.batch} reps), the
  * next batch submitted before the last is awaited so the queue never runs dry, and the first two batches discarded. Output: per cell the median, p10, p90 and min; per arm against the first, the median of the
  * paired per-rep differences; and the transfer ratio. Properties: {@code phase3.level2=true} (required),
- * {@code phase3.level2.reps} (default 200), {@code phase3.level2.batch} (default 16), {@code phase3.level2.families}
+ * {@code phase3.level2.reps} (default 200; 0 runs the route and bit checks only, nothing timed), {@code phase3.level2.batch}
+ * (default 16), {@code phase3.level2.families}
  * (default {@code qkv,o,head}), {@code phase3.level2.out} (a directory for {@code level2-report.txt}). Run with
  * {@code -Dcompute.metal.required=true -Dphase3.level2=true -Dtest=Level2Probe}; collate with
  * {@code phase3/skinny1-2026-12-14/level2-collate.py}.
@@ -87,18 +90,22 @@ class Level2Probe {
 
     /** The arm's instances, created under its switches (read at creation). */
     Arm arm(String name) {
-        String saved = QuantizedGemm.skinny1Mode;
-        QuantizedGemm.skinny1Mode = switch (name) {
-            case "generic" -> "false";
-            case "skinny1" -> "true";
-            default -> throw new IllegalArgumentException("phase3.level2.arms: generic or skinny1, not " + name);
+        String saved = QuantizedGemm.skinny1Mode, savedGeometry = QuantizedGemm.skinny1GeometryMode;
+        QuantizedGemm.Path expect = switch (name) {
+            case "generic" -> QuantizedGemm.Path.SKINNY;
+            case "skinny1" -> QuantizedGemm.Path.SKINNY1;
+            case "skinny1g" -> QuantizedGemm.Path.SKINNY1G;
+            default -> throw new IllegalArgumentException("phase3.level2.arms: generic, skinny1 or skinny1g, not " + name);
         };
+        QuantizedGemm.skinny1Mode = name.equals("generic") ? "false" : "true";
+        QuantizedGemm.skinny1GeometryMode = name.equals("skinny1g") ? "true" : "false";
         try {
             var quant = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16);
             var head = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32);
-            return new Arm(name, quant, head, name.equals("generic") ? QuantizedGemm.Path.SKINNY : QuantizedGemm.Path.SKINNY1);
+            return new Arm(name, quant, head, expect);
         } finally {
             QuantizedGemm.skinny1Mode = saved;
+            QuantizedGemm.skinny1GeometryMode = savedGeometry;
         }
     }
 
@@ -126,7 +133,7 @@ class Level2Probe {
 
     @Test void level2() {
         int reps = Integer.getInteger("phase3.level2.reps", 200), batch = Integer.getInteger("phase3.level2.batch", 16);
-        var armNames = list("phase3.level2.arms", "generic,skinny1");
+        var armNames = list("phase3.level2.arms", "generic,skinny1,skinny1g");
         var familyNames = list("phase3.level2.families", "qkv,o,head");
         var report = new StringBuilder(String.format(Locale.ROOT,
                 "LEVEL2 %s; arms %s; %d reps (batches of %d, two warm-up batches discarded, the queue kept busy); unprofiled command-buffer GPU time; cold weights (>= %d MiB of copies cycled)%n",
@@ -158,7 +165,8 @@ class Level2Probe {
             });
             var times = new LinkedHashMap<Cell, List<Double>>();
             for (var family : families) runFamily(family, arms, reps, batch, times, report);
-            summarize(times, armNames, familyNames, report);
+            if (reps > 0) summarize(times, armNames, familyNames, report);
+            else report.append("LEVEL2 checks only (phase3.level2.reps=0): routes and bits, nothing timed\n");
         } finally {
             for (var a : arms) a.close();
             for (int i = shared.size() - 1; i >= 0; i--) {
@@ -309,6 +317,7 @@ class Level2Probe {
             report.append(String.format(Locale.ROOT, "LEVEL2-FAMILY %s | %s %dx%d | %d copies (%.0f MiB) | every arm bit-identical (level-2 outputs) | paths %s%n",
                     f.name(), f.weights().format(), f.weights().rows(), f.weights().cols(), copies.size(), copies.size() * f.weights().bytes() / 1048576.0,
                     arms.stream().map(a -> a.name() + "=" + f.path(a, copies.getFirst()).label(f.weights().format())).toList()));
+            if (reps == 0) return;   // the checks only (outside a timing window): routes and bits, nothing timed
             var cells = new ArrayList<Cell>();
             for (String kind : List.of("level2", "standalone")) for (var arm : arms) cells.add(new Cell(f.name(), kind, arm.name()));
             int[] next = {0};

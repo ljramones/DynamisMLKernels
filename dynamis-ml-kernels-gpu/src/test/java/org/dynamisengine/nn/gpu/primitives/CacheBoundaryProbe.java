@@ -139,8 +139,10 @@ class CacheBoundaryProbe {
      * the head, 431 MB, is one copy), unprofiled, timed as {@link #sweep}. Weights are random values quantized once per
      * 1,024 rows and tiled (timing doesn't depend on the values). Run with {@code -Dtest=CacheBoundaryProbe#shapes}.
      * Each cell times the route the engine's call resolves to and names its kernel in the last column: since Phase 3
-     * step 3 the one-row SKINNY entry ({@code qgemm.skinny1.*}) for q/o, o with the residual, the stacked q|k|v, up and
-     * the head; {@code -Ddynamismlkernels.skinny1=false} times the generic SKINNY ({@code qgemm.skinny}) there instead.
+     * step 3 the one-row SKINNY entry for q/o, o with the residual, the stacked q|k|v, up and the head: in llama.cpp's
+     * launch geometry ({@code qgemm.skinny1g.*}, the default), or with {@code -Ddynamismlkernels.skinny1.geometry=false}
+     * the 256-thread entry ({@code qgemm.skinny1.*}); {@code -Ddynamismlkernels.skinny1=false} times the generic SKINNY
+     * ({@code qgemm.skinny}) there instead.
      */
     @Test @EnabledIfSystemProperty(named = "phase3.gemvShapes", matches = "true") void shapes() {
         var q = new QuantizedMatrix(Format.Q4K, 256, 4096, 4096);

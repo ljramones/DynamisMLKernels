@@ -21,8 +21,9 @@ final class PrimitiveReplayBounds {
             var layout = ParameterLayout.of(library, name);
             return layout.replayBounds(Set.copyOf(layout.fields()), (recorded, edited) -> kvWrite(layout, recorded, edited));
         }
-        if (name.startsWith("gemm_q_skinny1_")) {
-            // The one-row entry (QuantizedGemm.path): the generic slots and parameter block, one row, no bounds checks.
+        if (name.startsWith("gemm_q_skinny1_") || name.startsWith("gemm_q_skinny1g_")) {
+            // The one-row entry (QuantizedGemm.path), in either geometry: the generic slots and parameter block, one row, no
+            // bounds checks.
             var layout = ParameterLayout.of(library, name);
             var shape = new HashSet<>(layout.fields());
             shape.removeAll(Set.of("alpha", "beta"));
