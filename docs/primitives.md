@@ -946,12 +946,14 @@ The "Used by" column refers to the M4 Max Metal profile (`PrimitiveRoute`), whic
 
 C2.4's Metal kernels can run one group per (token row, KV head) instead of one per query head. The group serves the KV head's 4 query heads (`attn_decode_metal_{64,128}_{NSG}_kv4`), so each K and V load serves all 4.
 
+**Off by default.** In a standalone A/B (2026-12-14: unprofiled, KV cold, arms interleaved, n = 80), it was slower than one group per query head at every depth: +0.98 ms/token at 1,280 keys, +1.13 at 4,352, +1.89 at 8,448, +3.16 at 16,640 and +5.51 at 33,024 (32 layers). Each SIMD group serializes its 4 heads' work, and there are a quarter as many SIMD groups. The K/V re-reads it saves were mostly cache hits already. `-Ddynamismlkernels.attention.sharedKv=true` opts in for study.
+
 - **Bits:**
   - Each query head's arithmetic is the one-row kernel's: the same partition plan, score chains, softmax, value chains and merge trees.
   - The output is bit-identical to one group per query head, and to the CPU twin, in every mode.
   - Only the mapping changes, which is outside the contract. A multi-row pass runs one row per group.
 - **Preconditions** (`DecodeAttention.sharedKvRefusal`): the route runs only where its conformance test runs. When any precondition fails, the pass falls back to one group per query head.
-  1. **The switch:** `-Ddynamismlkernels.attention.sharedKv` is not `false`, and no rows per group are forced.
+  1. **The switch:** `-Ddynamismlkernels.attention.sharedKv=true` (off by default), and no rows per group are forced.
   2. **Native Metal:** the device fingerprint's backend is Metal, and the Metal implementation runs. MoltenVK and lavapipe run the Slang kernels.
   3. **SIMD width 32:** the fingerprint's subgroup sizes are exactly 32.
   4. **GQA factor 4:** query heads = 4 × KV heads.
@@ -959,7 +961,7 @@ C2.4's Metal kernels can run one group per (token row, KV head) instead of one p
      - The kernel uses 13,312 bytes at NSG 4.
      - That is under half the 32 KiB limit, so the kernel is also created under Metal shader validation.
   6. **Alignment:** pages hold a multiple of the 32-key chunk. One page lookup per chunk serves all 4 heads.
-- **Disabling:** `-Ddynamismlkernels.attention.sharedKv=false` restores one group per query head. The dispatch labels stay `attention.decode.v2` / `attention.combine.v2`.
+- **Switching:** without `-Ddynamismlkernels.attention.sharedKv=true`, one group per query head runs. The dispatch labels stay `attention.decode.v2` / `attention.combine.v2`.
 - **Verified:**
   - `DecodeAttentionConformance` runs every test in every mapping, the shared read among them.
   - `sharedKvReadEqualsTheCurrentKernelsAndTheTwin` compares the shared read, the current kernels and the twin at the Llama 3.1 8B shape. It covers 1K to 32K keys: page and chunk edges, every NSG threshold, decode rows, 5- and 16-row passes, passes straddling a threshold, and a window.

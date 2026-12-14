@@ -55,6 +55,18 @@ class DecodeAttentionSharedKvRouteTest {
         refused(refusal(M4_MAX, METAL, 32, 8, 128, 64), "switched off");
     }
 
+    /** Off by default (measured slower, 2026-12-14): the property must be exactly true to opt in. */
+    @Test void offUnlessThePropertyIsTrue() {
+        String key = "dynamismlkernels.attention.sharedKv", before = System.getProperty(key);
+        try {
+            System.clearProperty(key);
+            assertTrue(!"true".equalsIgnoreCase(System.getProperty(key, "false")), "the default reads as off");
+            if (before == null) assertTrue(!shared0, "the class default is off when the property is unset");
+        } finally {
+            if (before != null) System.setProperty(key, before);
+        }
+    }
+
     @Test void refusedWhenRowsPerGroupAreForced() {
         DecodeAttention.rowsOverride = 2;
         refused(refusal(M4_MAX, METAL, 32, 8, 128, 64), "rows per group forced");

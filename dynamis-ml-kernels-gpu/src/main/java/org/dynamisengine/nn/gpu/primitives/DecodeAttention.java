@@ -39,9 +39,11 @@ import org.dynamisengine.vectrix.core.ReproducibleMath;
  *       tuned choice; the mapping is outside the contract). <b>The shared KV read</b> (Phase 3, 2026-12-14): with
  *       {@value #SHARED_HEADS} query heads per KV head, a group per (row, KV head) serves the KV head's
  *       {@value #SHARED_HEADS} query heads ({@code attn_decode_metal_*_kv4}), so each K and V load serves all of them;
- *       each head's arithmetic is unchanged, so are the bits. On by default where its preconditions hold
- *       ({@link #sharedKvRefusal}: native Metal, SIMD width 32, the GQA factor, the shape); elsewhere, and with
- *       {@code -Ddynamismlkernels.attention.sharedKv=false}, one group per query head.
+ *       each head's arithmetic is unchanged, so are the bits. <b>Off by default</b>: measured slower than one group per
+ *       query head at every depth (2026-12-14 standalone window: +0.98 to +5.5 ms/token from 1K to 32K keys; each SIMD
+ *       group serializes 4 heads' work, at a quarter of the SIMD groups). {@code -Ddynamismlkernels.attention.sharedKv=true}
+ *       runs it where its preconditions hold ({@link #sharedKvRefusal}: native Metal, SIMD width 32, the GQA factor, the
+ *       shape); elsewhere one group per query head.
  *   <li><b>Fixed 32-wide subgroups</b> (Vulkan): the Slang kernels {@code attn_decode3_*}, one row per group.
  *   <li><b>Elsewhere</b> (MoltenVK, lavapipe): the portable Slang kernels {@code attn_decode3p_*}, without subgroup
  *       operations: a 32-thread workgroup per stream, exchanges through group memory, the same order.
@@ -94,9 +96,9 @@ public final class DecodeAttention implements AutoCloseable {
     /**
      * Whether the Metal kernels share each KV head's loads among its query heads where that applies (heads =
      * {@value #SHARED_HEADS} kvHeads and no forced rows per group): {@code dynamismlkernels.attention.sharedKv}, default
-     * true; {@code false} restores one group per query head. Either gives the same bits.
+     * false (measured slower, 2026-12-14); {@code true} opts in. Either gives the same bits.
      */
-    static volatile boolean sharedKv = !"false".equalsIgnoreCase(System.getProperty("dynamismlkernels.attention.sharedKv", "true"));
+    static volatile boolean sharedKv = "true".equalsIgnoreCase(System.getProperty("dynamismlkernels.attention.sharedKv", "false"));
 
     private static Kernels parse(String name) {
         return name == null ? null : Kernels.valueOf(name.toUpperCase(java.util.Locale.ROOT));
@@ -273,7 +275,7 @@ public final class DecodeAttention implements AutoCloseable {
      * </ol>
      */
     static String sharedKvRefusal(DeviceFingerprint fp, Kernels kernels, int heads, int kvHeads, int headDim, int pageSize) {
-        if (!sharedKv) return "switched off (dynamismlkernels.attention.sharedKv=false)";
+        if (!sharedKv) return "switched off (dynamismlkernels.attention.sharedKv is not true)";
         if (rowsOverride != 0) return "rows per group forced (dynamismlkernels.attention.rowsPerGroup=" + rowsOverride + ")";
         if (fp.backend() != Backend.METAL || kernels != Kernels.METAL) return "not native Metal (" + fp.backend() + ", " + kernels + " kernels)";
         if (fp.minSubgroupSize() != 32 || fp.maxSubgroupSize() != 32)
