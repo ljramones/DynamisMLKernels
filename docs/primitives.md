@@ -49,6 +49,19 @@ Contract v2 fixes the summation orders of the inference kernels, so outputs depe
 | C2.7 Sampler | Gumbel-max keyed on (seed, absolute position, token id), software exp and log, sums left to right over the sorted candidates; top-p without top-k over the 1,024 most likely tokens. Masks and bias apply to the raw logits before scaling by 1/T: l' = fl(l + bias), then −∞ where masked (0.2.1 text: see `Sampler`, masks and bias). | `Sampler` |
 | C2.8 Fast exact mode | In reproducible mode: C2.1 SKINNY to 16 rows and TILED above, software SiLU/GELU epilogues (SiLU's sigmoid is 0 below −70, amendment 0.2.1), fixed norms (`fixedRsqrt`), C2.4, the fixed-order flash and combine for prompts, C2.7. The same bits on Metal, MoltenVK and lavapipe. | "Fast exact mode" |
 
+**Fast routes (0.2.1 text; the maintainer, 2026-12-14):**
+- **What a fast route is:** a route that replaces a contract kernel with a faster, bit-identical one (Phase 3's fast RMS
+  norm, the one-row SKINNY entry and the RoPE + KV-write fold).
+- **Where it may be enabled:** only on backends where its conformance test runs, meaning its byte-equality test against
+  the generic kernel.
+- **Preconditions:** the route checks each one — native Metal, SIMD width 32, shape and alignment — and falls back to the
+  generic kernel when any fails.
+- **Refusal tests:** a test per precondition asserts the route is refused.
+- **Cross-backend identity holds by a chain:**
+  - the fast route equals the generic kernel byte for byte wherever it runs;
+  - the generic kernel equals its CPU twin on Metal, MoltenVK and lavapipe.
+
+
 ## `GemmF16`: the GEMM family
 
 `C = epilogue(alpha * op(A) * op(B) + beta * C)`:
