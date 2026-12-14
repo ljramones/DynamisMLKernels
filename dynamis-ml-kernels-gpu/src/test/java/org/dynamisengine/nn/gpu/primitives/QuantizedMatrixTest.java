@@ -65,7 +65,8 @@ class QuantizedMatrixTest {
 
         // Phase 3 item C: each grouping's kernel binds what the shipped kernel binds, has its group size and group memory
         // (none for the shuffle tree; the residency cap's 4 or 8 KiB), and its grid covers the 14,336 outputs once
-        assertEquals("", QuantizedGemm.UPGATE_VARIANTS.getFirst());
+        assertEquals("base", QuantizedGemm.UPGATE_VARIANTS.getFirst());
+        assertEquals(kernel, QuantizedGemm.upgateKernel("base"));
         var sizes = java.util.Map.of("g2", 64, "g1c", 32, "g2c", 64);
         var shared = java.util.Map.of("g2", 0L, "g1c", 4096L, "g2c", 8192L);
         assertEquals(sizes.keySet(), java.util.Set.copyOf(QuantizedGemm.UPGATE_VARIANTS.subList(1, QuantizedGemm.UPGATE_VARIANTS.size())));
@@ -83,27 +84,31 @@ class QuantizedMatrixTest {
         }
     }
 
-    /** Phase 3 item C, the routing rule (12:40): each precondition of a fused up/gate grouping refuses it when it fails. */
+    /**
+     * Phase 3 item C, the routing rule (12:40): each precondition of a fused up/gate grouping refuses it when it fails,
+     * and base (the shipped kernel) runs; g1c is the default.
+     */
     @Test void upgateGroupingIsRefusedWhenAPreconditionFails() {
         String saved = QuantizedGemm.upgateVariant;
+        if (System.getProperty("dynamismlkernels.upgate.variant") == null) assertEquals("g1c", saved, "the default grouping");
         try {
             var metal = org.dynamisengine.gpu.api.compute.Backend.METAL;
             var ok = caps(1024, 1024, 65535, 32768, 32, 32, true);
             for (String v : QuantizedGemm.UPGATE_VARIANTS) {
                 QuantizedGemm.upgateVariant = v;
                 assertEquals(v, QuantizedGemm.upgateVariantFor(metal, ok, 32), "the M4 Max's limits take " + v);
-                if (v.isEmpty()) continue;
-                assertEquals("", QuantizedGemm.upgateVariantFor(org.dynamisengine.gpu.api.compute.Backend.VULKAN, ok, 32), v + ": not native Metal");
-                assertEquals("", QuantizedGemm.upgateVariantFor(metal, ok, 16), v + ": the 16-thread mapping");
-                assertEquals("", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, 65535, 32768, 4, 32, true), 32), v + ": subgroups 4 to 32");
-                assertEquals("", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, 65535, 32768, 32, 32, false), 32), v + ": no subgroup shuffle");
+                if (v.equals("base")) continue;
+                assertEquals("base", QuantizedGemm.upgateVariantFor(org.dynamisengine.gpu.api.compute.Backend.VULKAN, ok, 32), v + ": not native Metal");
+                assertEquals("base", QuantizedGemm.upgateVariantFor(metal, ok, 16), v + ": the 16-thread mapping");
+                assertEquals("base", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, 65535, 32768, 4, 32, true), 32), v + ": subgroups 4 to 32");
+                assertEquals("base", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, 65535, 32768, 32, 32, false), 32), v + ": no subgroup shuffle");
                 int size = GemmF16.KERNELS.localSize(QuantizedGemm.upgateKernel(v)).x();
                 long shared = GemmF16.KERNELS.groupSharedBytes(QuantizedGemm.upgateKernel(v));
                 int groups = QuantizedGemm.fusedGroups(QuantizedGemm.upgateKernel(v), 32).x();
-                assertEquals("", QuantizedGemm.upgateVariantFor(metal, caps(size / 2, size / 2, 65535, 32768, 32, 32, true), 32), v + ": group size");
-                assertEquals("", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, groups - 1, 32768, 32, 32, true), 32), v + ": group count");
+                assertEquals("base", QuantizedGemm.upgateVariantFor(metal, caps(size / 2, size / 2, 65535, 32768, 32, 32, true), 32), v + ": group size");
+                assertEquals("base", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, groups - 1, 32768, 32, 32, true), 32), v + ": group count");
                 if (shared > 0)
-                    assertEquals("", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, 65535, shared - 16, 32, 32, true), 32), v + ": group memory");
+                    assertEquals("base", QuantizedGemm.upgateVariantFor(metal, caps(1024, 1024, 65535, shared - 16, 32, 32, true), 32), v + ": group memory");
             }
             QuantizedGemm.upgateVariant = "g9";
             assertThrows(IllegalStateException.class, () -> QuantizedGemm.upgateVariantFor(metal, ok, 32));

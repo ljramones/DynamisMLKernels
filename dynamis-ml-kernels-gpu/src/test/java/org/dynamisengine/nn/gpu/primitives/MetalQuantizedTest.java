@@ -365,9 +365,9 @@ class MetalQuantizedTest extends QuantizedConformance {
         var w = QuantizedGemm.FUSED_FFN_WEIGHTS;
         var skinny = QuantizedGemm.Algorithm.SKINNY;
         var r = new SplittableRandom(30031);
-        // the shipped grouping, then each UPGATE_VARIANTS name
+        // base (the shipped grouping), then each other UPGATE_VARIANTS name
         List<String> probes = new java.util.ArrayList<>(List.of("ug_sums_256"));
-        for (String v : QuantizedGemm.UPGATE_VARIANTS) if (!v.isEmpty()) probes.add("ug_sums_" + v);
+        for (String v : QuantizedGemm.UPGATE_VARIANTS) if (!v.equals("base")) probes.add("ug_sums_" + v);
         int[] sample = new int[64];
         for (int i = 0; i < sample.length; i++) sample[i] = i < 32 ? i : r.nextInt(w.rows());
         for (int trial = 0; trial < 2; trial++) {

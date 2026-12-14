@@ -180,42 +180,47 @@ public final class QuantizedGemm implements AutoCloseable {
 
     /**
      * The fused up/gate kernel's grouping of its outputs (Phase 3 item C, 2026-12-14): a thread mapping outside the
-     * contract, each output's bits unchanged (C2.1 for each projection, then the fused epilogue). "" (the default) runs
-     * gemm_q4k_fused_up_gate: 8 outputs per 256-thread group, 1,792 groups, the 16-accumulator tree in group memory. A
-     * variant runs gemm_q4k_fused_up_gate_{name} (gemm_q4k_fused_up_gate_body.slang: the same unit loop, each output's 32
-     * threads one subgroup), so it needs the paired mapping; under the 16-thread mapping every name runs the default:
+     * contract, each output's bits unchanged (C2.1 for each projection, then the fused epilogue). Each grouping runs
+     * gemm_q4k_fused_up_gate_{name} (gemm_q4k_fused_up_gate_body.slang: the shipped unit loop, each output's 32 threads
+     * one subgroup) and needs the paired mapping; {@code base} is the kernel shipped before it:
      * <ul>
-     *   <li>{@code g2}: 2 outputs per 64-thread group (7,168 groups), the tree as subgroup shuffles (the same adds);
-     *   <li>{@code g1c}: 1 output per 32-thread group (14,336 groups), the group-memory tree in a 4 KiB array, which caps
-     *       the groups resident per core (fewer outputs in flight: a narrower window of weight reads);
-     *   <li>{@code g2c}: 2 outputs per 64-thread group, the group-memory tree in an 8 KiB array (the same cap per thread).
+     *   <li>{@code g1c} (the default since item C's A/B, 2026-12-14 18:00: 3.6% faster than base at the engine's shape):
+     *       1 output per 32-thread group (14,336 groups), the group-memory tree in a 4 KiB array, which caps the groups
+     *       resident per core, so fewer outputs are in flight and the weight reads in flight span a narrower window;
+     *   <li>{@code g2c}: 2 outputs per 64-thread group, the group-memory tree in an 8 KiB array (the same cap per thread;
+     *       3.5% faster);
+     *   <li>{@code g2}: 2 outputs per 64-thread group (7,168 groups), the tree as subgroup shuffles (the same adds;
+     *       1.0% faster);
+     *   <li>{@code base}: gemm_q4k_fused_up_gate, 8 outputs per 256-thread group, 1,792 groups, the tree in group memory.
      * </ul>
-     * {@code -Ddynamismlkernels.upgate.variant=<name>}. Read when an instance is created; tests set the field.
+     * Where a grouping's preconditions fail ({@link #upgateVariantFor}) the instance runs {@code base}.
+     * {@code -Ddynamismlkernels.upgate.variant=<name>} ({@code base} for the shipped kernel). Read when an instance is
+     * created; tests set the field.
      */
-    static volatile String upgateVariant = System.getProperty("dynamismlkernels.upgate.variant", "").trim();
-    /** The fused up/gate groupings: "" (the shipped kernel) first. */
-    static final List<String> UPGATE_VARIANTS = List.of("", "g2", "g1c", "g2c");
+    static volatile String upgateVariant = System.getProperty("dynamismlkernels.upgate.variant", "g1c").trim();
+    /** The fused up/gate groupings: {@code base} (gemm_q4k_fused_up_gate) first. */
+    static final List<String> UPGATE_VARIANTS = List.of("base", "g2", "g1c", "g2c");
 
-    /** The fused up/gate kernel of a grouping: gemm_q4k_fused_up_gate, or gemm_q4k_fused_up_gate_{variant}. */
-    static String upgateKernel(String variant) { return variant.isEmpty() ? FUSED_FFN_KERNEL : FUSED_FFN_KERNEL + "_" + variant; }
+    /** The fused up/gate kernel of a grouping: gemm_q4k_fused_up_gate (base), or gemm_q4k_fused_up_gate_{variant}. */
+    static String upgateKernel(String variant) { return variant.equals("base") ? FUSED_FFN_KERNEL : FUSED_FFN_KERNEL + "_" + variant; }
 
     /**
      * The grouping an instance runs ({@link #upgateVariant}), given its backend, capabilities and mapping. Each
-     * precondition refuses a variant, which falls back to the shipped kernel: native Metal (where its conformance tests
+     * precondition refuses a variant, which falls back to {@code base} (the shipped kernel): native Metal (where its conformance tests
      * run), 32-wide subgroups with shuffle and the paired mapping (each output's 32 threads one subgroup), and the
      * variant's group size, group memory and group count within the device's limits. The shape and alignment are the
      * fused call's own (it throws otherwise).
      */
     static String upgateVariantFor(Backend backend, GpuCapabilities caps, int threads) {
-        String v = upgateVariant == null ? "" : upgateVariant;
+        String v = upgateVariant == null ? "g1c" : upgateVariant;
         if (!UPGATE_VARIANTS.contains(v))
             throw new IllegalStateException("dynamismlkernels.upgate.variant must be one of " + UPGATE_VARIANTS + ": \"" + v + "\"");
-        if (v.isEmpty() || backend != Backend.METAL || !pairedFits(caps) || threads != LANES) return "";
+        if (v.equals("base") || backend != Backend.METAL || !pairedFits(caps) || threads != LANES) return "base";
         var kernel = upgateKernel(v);
         var size = GemmF16.KERNELS.localSize(kernel);
         return caps.maxGroupThreads() >= size.x() && caps.maxGroupSize().x() >= size.x()
                 && caps.maxGroupSharedBytes() >= GemmF16.KERNELS.groupSharedBytes(kernel)
-                && caps.maxGroupCount().x() >= fusedGroups(kernel, threads).x() ? v : "";
+                && caps.maxGroupCount().x() >= fusedGroups(kernel, threads).x() ? v : "base";
     }
     private static final Shape DOWN_SHAPE = Shape.ofTransposedB(1, 4096, 14336, 1, 0);
     private static final Epilogue DOWN_EPILOGUE = Epilogue.NONE.withResidual();
@@ -244,7 +249,7 @@ public final class QuantizedGemm implements AutoCloseable {
     private final boolean skinny1Geometry;
     /** Whether the device meets the RoPE + KV-write fold's device preconditions ({@link #ropeKvDeviceFits}). */
     private final boolean ropeKvDevice;
-    /** The fused up/gate grouping this instance runs ({@link #upgateVariantFor}): "" the shipped kernel. */
+    /** The fused up/gate grouping this instance runs ({@link #upgateVariantFor}). */
     private final String upgate;
     private PipelineSet placeholders;
 
@@ -265,10 +270,10 @@ public final class QuantizedGemm implements AutoCloseable {
         this.skinny1 = input == Input.FP16 && algorithms.contains(Algorithm.SKINNY) && skinny1Compiles(device.adapter().backend(), caps, threads);
         this.skinny1Geometry = !"false".equals(skinny1GeometryMode);
         this.ropeKvDevice = ropeKvDeviceFits(device.adapter().backend(), caps, skinny1Mode);
-        this.upgate = fusedQ4k ? upgateVariantFor(device.adapter().backend(), caps, threads) : "";
+        this.upgate = fusedQ4k ? upgateVariantFor(device.adapter().backend(), caps, threads) : "base";
     }
 
-    /** The fused up/gate grouping this instance runs: "" (gemm_q4k_fused_up_gate) or a {@link #UPGATE_VARIANTS} name. */
+    /** The fused up/gate grouping this instance runs: a {@link #UPGATE_VARIANTS} name ({@code base}: gemm_q4k_fused_up_gate). */
     String upgateRoute() { return upgate; }
 
     /** This instance's thread mapping: threads per output of every quantized GEMV (32 paired, or 16). */

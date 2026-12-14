@@ -683,19 +683,19 @@ abstract class QuantizedConformance {
                 var actualUp = ByteBuffer.wrap(upRead.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
                 for (int i = 0; i < w.rows(); i++) assertEquals(expectedUp[i % patterns.rows()], actualUp.get(i));
                 assertArrayEquals(stockRead.bytes(), fusedRead.bytes());
-                // Phase 3 item C: every grouping of the fused kernel's outputs (QuantizedGemm.upgateVariant) gives the
-                // shipped kernel's bytes; under the 16-thread mapping each name runs the shipped kernel
+                // Phase 3 item C: every grouping of the fused kernel's outputs (QuantizedGemm.upgateVariant; the instance
+                // above ran the default, g1c) gives the stock pair's bytes; under the 16-thread mapping each runs base
                 String saved = QuantizedGemm.upgateVariant;
                 try {
                     for (String variant : QuantizedGemm.UPGATE_VARIANTS) {
                         QuantizedGemm.upgateVariant = variant;
                         try (var grouped = QuantizedGemm.create(device, skinny, GemmF16.Input.FP16, Precision.FP16);
                              var out = buffer(2L * w.rows()); var e = device.encoder()) {
-                            assertEquals(gemm.threads() == QuantizedGemm.LANES ? variant : "", grouped.upgateRoute(), "the grouping this mapping runs");
+                            assertEquals(gemm.threads() == QuantizedGemm.LANES ? variant : "base", grouped.upgateRoute(), "the grouping this mapping runs");
                             grouped.encodeFusedQ4kUpGate(e, input, w, uw, w, gw, out);
                             var read = e.download(out);
                             try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
-                            assertArrayEquals(fusedRead.bytes(), read.bytes(), "grouping \"" + variant + "\" against the shipped fused kernel");
+                            assertArrayEquals(stockRead.bytes(), read.bytes(), "grouping " + variant + " against the stock SKINNY pair");
                         }
                     }
                 } finally {

@@ -31,7 +31,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  * ({@link QuantizedGemm#upgateVariant}) against the shipped kernel, at the engine's shape (2 x 14336 x 4096 Q4_K, one
  * FP16 token), through the engine's constructor ({@link QuantizedGemm#createForFixedDispatches}) and call.
  * <ul>
- *   <li>Arms: the shipped kernel ("", twice: an A/A pair for the noise), then every other {@link QuantizedGemm#UPGATE_VARIANTS}
+ *   <li>Arms: the shipped kernel (base, twice: an A/A pair for the noise), then every other {@link QuantizedGemm#UPGATE_VARIANTS}
  *       name; each arm is its own instance, created with the field set.
  *   <li>Equality first: each arm's output for one call against the shipped kernel's, bit for bit.
  *   <li>Timing: one submission per arm per round, holding one call per weight copy: {@code copies} distinct (up, gate)
@@ -44,7 +44,7 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  *       bytes per call), and the per-round ratio to the first shipped arm (median, p10, p90): the gain is 1 - ratio.
  * </ul>
  * Properties: {@code phase3.upgate=true} (required), {@code phase3.upgate.rounds} (default 300), {@code .warmup}
- * (default 10), {@code .copies} (default 32), {@code .passes} (default 4), {@code .arms} (comma list of variant names, "base" for ""; default all),
+ * (default 10), {@code .copies} (default 32), {@code .passes} (default 4), {@code .arms} (comma list of {@link QuantizedGemm#UPGATE_VARIANTS} names; default all),
  * {@code .out} (a directory for the report), {@code .smoke} (true: run everything but report no timing, a functional check
  * outside a timing window). Run under the GPU lock with the display off:
  * {@code -Dcompute.metal.required=true -Dphase3.upgate=true -Dtest=UpGateVariantProbe}.
@@ -71,11 +71,11 @@ class UpGateVariantProbe {
         String spec = System.getProperty("phase3.upgate.arms", "");
         var requested = new ArrayList<String>();
         if (spec.isBlank()) requested.addAll(QuantizedGemm.UPGATE_VARIANTS);
-        else for (String s : spec.split(",")) requested.add(s.trim().equals("base") ? "" : s.trim());
-        var list = new ArrayList<>(List.of("", ""));
+        else for (String s : spec.split(",")) requested.add(s.trim());
+        var list = new ArrayList<>(List.of("base", "base"));
         for (String v : requested) {
             if (!QuantizedGemm.UPGATE_VARIANTS.contains(v)) throw new IllegalArgumentException("phase3.upgate.arms: unknown variant " + v);
-            if (!v.isEmpty() && !list.contains(v)) list.add(v);
+            if (!v.equals("base") && !list.contains(v)) list.add(v);
         }
         return list;
     }
@@ -106,7 +106,7 @@ class UpGateVariantProbe {
                 var g = QuantizedGemm.createForFixedDispatches(device, GemmF16.Input.FP16, Precision.FP16);
                 assertTrue(g.supportsFusedQ4kUpGate(), "the fused route (native M4 Max Metal)");
                 assertEquals(v, g.upgateRoute(), "the instance runs the grouping it was created with");
-                String name = v.isEmpty() ? (aa++ == 0 ? "shipped" : "shipped-again") : v;
+                String name = v.equals("base") ? (aa++ == 0 ? "shipped" : "shipped-again") : v;
                 arms.add(new Arm(name, v, g, buffer(2L * W.rows()), new ArrayList<>()));
             }
             QuantizedGemm.upgateVariant = saved;
