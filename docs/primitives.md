@@ -451,6 +451,38 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
     - **Verified:** `QuantizedConformance.skinny1EqualsTheGenericSkinny` compares the two byte for byte. It covers the
       engine's shapes, both launch geometries, FP16 and FP32 C, both modes and the fallback cases.
       `CodegenHandPortProbe#equality` also compares the entry with the hand-written MSL port at the o shape.
+  - **The RoPE + KV-write fold** (Phase 3, 2026-12-14; `QuantizedGemm.encodeRopeKv`, `RopeKv`): a one-row projection
+    whose rows are q rows, then k rows, then v rows (`RopeKv.Rows`; any may be zero) rotates its q rows into a queries
+    buffer and stores its rotated k rows and its v rows in a `PagedKvCache` layer at a sequence's position
+    (`RopeKv.Target`), in its own epilogue. The bits are those of the projection, then `Rope.encode` (interleaved,
+    rotaryDim = headDim) and `PagedKvCache.write`: the value rounded to C's type, the same table element, two products
+    and an unfused add per output, one FP16 rounding, the same pool addresses, the same reports.
+    - **`gemm_rope_kv1_{q4k,q6k}[_h]`** (`gemm_q_skinny1_body.slang`, `ROPE_KV`) where the instance takes the one-row
+      entry: lane 0 of a column set holds both columns of a RoPE pair. Slots: A, W, C, then positions, table, K pool,
+      V pool, page table, errors.
+    - **`gemm_q#k_kv_fold`** (`gemm_q_packed_single.slang`, `KV_FOLD`) where the fixed-dispatch instance takes the
+      packed K/V kernel, for k alone (`FOLD_VALUES` 0) or v alone (1): the pair's two rows meet in group memory.
+    - **Preconditions** (the routing rule: a fast route runs only where its conformance test runs). `supportsRopeKv`
+      says whether a call folds; where any precondition fails it answers false, `encodeRopeKv` throws UNSUPPORTED, and
+      the caller runs the projection, `Rope.encode` and `PagedKvCache.write` (the engine does so per layer):
+      - the device: native Metal, with 32-wide SIMD groups and subgroup shuffle in the device fingerprint
+        (`QuantizedGemm.ropeKvDeviceFits`; `-Ddynamismlkernels.skinny1=force`, for tests only, also admits a device whose
+        subgroup sizes include 32, which is how the conformance test runs the one-row fold on MoltenVK);
+      - the switch: `-Ddynamismlkernels.fold` not `false`;
+      - the instance: FP16 activations; SKINNY for the shape; the one-row fold where the instance takes the one-row
+        entry (the paired mapping), the packed fold where it takes the fixed packed K/V kernel (k or v alone, 1,024 x
+        4,096, M4 Max);
+      - the weights: Q4_K or Q6_K, n % 16 == 0 and k % 1024 == 0 (the one-row entry's);
+      - the operands: A and W on 16 bytes, and the queries too when there are q rows (the one-row fold); the
+        interleaved layout (a split-halves pair spans groups); a table rotating whole heads of the cache's dimension; q
+        rows in whole heads; k and v rows each zero or the cache's KV heads times its head dimension, all rows covering W.
+      - Tested per precondition: `RopeKvRoutingTest` (the fingerprint cases) and
+        `RopeKvConformance#foldIsRefusedWhereAPreconditionFails` (each one failing against a control that folds, on
+        each device; every call refused off the fold's devices).
+    - **The fallback, `rope_kv_write`** (`RopeKv.encode`): one dispatch after any projections, for any token count of one
+      sequence and either layout, with the same bits.
+    - **Verified:** `RopeKvConformance` compares the rotated queries and every byte of both layers' pools with the
+      separate dispatches (FP16 and FP32 C, both modes, both packed mappings, page edges, NaN and error paths).
   - **Checks:** every mapping must equal the order's CPU twin bit for bit (`C21OrderTest`,
     `QuantizedConformance#skinnyEveryMappingEqualsTheC21Order`, and the fixed-kernel tests in every mapping). That
     lets a mapping change without re-qualifying the order.

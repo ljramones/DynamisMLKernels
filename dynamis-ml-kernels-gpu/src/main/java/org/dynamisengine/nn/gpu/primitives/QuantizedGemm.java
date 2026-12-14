@@ -198,6 +198,8 @@ public final class QuantizedGemm implements AutoCloseable {
     private final boolean skinny1;
     /** Whether its one-row entry runs llama.cpp's geometry ({@link #skinny1GeometryMode}). */
     private final boolean skinny1Geometry;
+    /** Whether the device meets the RoPE + KV-write fold's device preconditions ({@link #ropeKvDeviceFits}). */
+    private final boolean ropeKvDevice;
     private PipelineSet placeholders;
 
     private QuantizedGemm(GpuDevice device, List<Algorithm> algorithms, boolean fixedDispatches, Input input, Precision output) {
@@ -216,6 +218,7 @@ public final class QuantizedGemm implements AutoCloseable {
         this.threads = threadsFor(caps);
         this.skinny1 = input == Input.FP16 && algorithms.contains(Algorithm.SKINNY) && skinny1Compiles(device.adapter().backend(), caps, threads);
         this.skinny1Geometry = !"false".equals(skinny1GeometryMode);
+        this.ropeKvDevice = ropeKvDeviceFits(device.adapter().backend(), caps, skinny1Mode);
     }
 
     /** This instance's thread mapping: threads per output of every quantized GEMV (32 paired, or 16). */
@@ -500,6 +503,143 @@ public final class QuantizedGemm implements AutoCloseable {
         var pipeline = fixedPipeline(kernel, w, false);
         var bindings = q6 ? Map.of(0, a, 1, weights, 2, weights, 3, c) : Map.of(0, a, 1, weights, 2, c);
         return encoder.dispatch(pipeline, bindings, NO_PARAMETERS, packedGroups(KV_SHAPE, threads), q6 ? "qgemm.skinny.q6k.kv" : "qgemm.skinny.q4k.kv");
+    }
+
+    /**
+     * The RoPE + KV-write fold (Phase 3, 2026-12-14; {@link #encodeRopeKv}). {@code dynamismlkernels.fold}: {@code true}
+     * (the default) folds where {@link #ropeKvPath} allows, {@code false} never ({@link #supportsRopeKv} answers false, so a
+     * caller runs the separate dispatches and an engine arm can compare both within one jar). Read at each call; tests
+     * set the field.
+     */
+    static volatile boolean foldEnabled = !"false".equalsIgnoreCase(System.getProperty("dynamismlkernels.fold", "true").trim());
+
+    /**
+     * The fold's device preconditions (the maintainer's routing rule, 2026-12-14: a fast route is enabled only on the
+     * backends its conformance test runs on): native Metal, with 32-wide SIMD groups and subgroup shuffle in the device
+     * fingerprint (the paired mapping). {@code dynamismlkernels.skinny1=force} (tests only) also admits a device whose
+     * reported subgroup sizes include 32, which is how {@code RopeKvConformance} runs the one-row fold on MoltenVK. Elsewhere
+     * {@link #supportsRopeKv} answers false and the caller runs the projection, RoPE and the KV write apart.
+     */
+    static boolean ropeKvDeviceFits(Backend backend, GpuCapabilities caps, String skinny1Mode) {
+        if ("force".equals(skinny1Mode))
+            return caps.minSubgroupSize() <= LANES && caps.maxSubgroupSize() >= LANES && caps.shaderFeatures().contains(GpuCapabilities.SUBGROUP_SHUFFLE);
+        return backend == Backend.METAL && pairedFits(caps);
+    }
+
+    /** The fold's one-row SKINNY entry for this format and output: gemm_rope_kv1_{q4k,q6k}[_h]. */
+    static String ropeKvKernel(QuantizedMatrix.Format format, Precision output) {
+        return "gemm_rope_kv1_" + (format == QuantizedMatrix.Format.Q6K ? "q6k" : "q4k") + (output == Precision.FP16 ? "_h" : "");
+    }
+
+    /**
+     * The kernel {@link #encodeRopeKv} runs for a call, or null where it doesn't fold (probes and tests read it):
+     * {@link Path#PACKED_KV} (the fixed packed K/V kernel's fold, {@code gemm_q#k_kv_fold}) where this instance takes the
+     * packed K/V kernel for the call's shape and the rows are k alone or v alone; {@link Path#SKINNY1} (the one-row entry's
+     * fold, {@code gemm_rope_kv1_*}) where it takes the one-row entry. Both need the switch on ({@link #foldEnabled}), the
+     * device preconditions ({@link #ropeKvDeviceFits}), FP16 activations, Q4_K or Q6_K weights, SKINNY for the shape, the
+     * interleaved layout, a table rotating whole heads of the cache's dimension, q rows in whole heads, k and v rows each
+     * zero or the cache's KV heads times the head dimension, and A and W on 16 bytes; the one-row fold also the queries on
+     * 16 bytes when there are q rows.
+     */
+    Path ropeKvPath(GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, RopeKv.Rows rows, RopeKv.Target t) {
+        if (!foldEnabled || !ropeKvDevice || input != Input.FP16) return null;
+        boolean kFormat = w.format() == QuantizedMatrix.Format.Q4K || w.format() == QuantizedMatrix.Format.Q6K;
+        if (!kFormat || t.layout() != Rope.Layout.INTERLEAVED || !t.wholeHeads() || rows.total() != w.rows()) return null;
+        var config = t.cache().config();
+        int hd = config.headDim(), kv = config.kvHeads() * hd;
+        if (rows.q() % hd != 0 || (rows.k() != 0 && rows.k() != kv) || (rows.v() != 0 && rows.v() != kv)) return null;
+        if (rows.q() > 0 && t.queries() == null) return null;
+        if (a.offset() % 16 != 0 || packed.offset() % 16 != 0) return null;
+        var shape = Shape.ofTransposedB(1, w.rows(), w.cols(), 1, 0);
+        if (algorithm(shape, w) == Algorithm.TILED) return null;
+        if (packedSingle && KV_SHAPE.equals(shape) && rows.q() == 0 && (rows.k() == 0) != (rows.v() == 0)) return Path.PACKED_KV;
+        if (skinny1 && w.rows() % SKINNY1_COLUMNS == 0 && w.cols() % SKINNY1_K == 0 && skinnyTree(threads, 1).isEmpty()
+                && (rows.q() == 0 || t.queries().offset() % SKINNY1_ALIGNMENT == 0))
+            return Path.SKINNY1;
+        return null;
+    }
+
+    /** Whether {@link #encodeRopeKv} folds this call (else the caller runs the projection, RoPE and the KV write apart). */
+    public boolean supportsRopeKv(GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, RopeKv.Rows rows, RopeKv.Target target) {
+        Checks.notNull(a, "A"); Checks.notNull(w, "weights"); Checks.notNull(packed, "weights buffer");
+        Checks.notNull(rows, "rows"); Checks.notNull(target, "target");
+        return ropeKvPath(a, w, packed, rows, target) != null;
+    }
+
+    /**
+     * Phase 3 (the maintainer, 2026-12-14): the one-row projection {@code A W^T} (A one FP16 row of k, W n x k Q4_K or Q6_K,
+     * alpha 1, beta 0, no epilogue) with RoPE and the paged KV write folded into its epilogue. W's rows are {@code rows}:
+     * q rows rotated into the target's queries (this instance's C type), k rows rotated into, and v rows copied into, the
+     * target's layer of the cache at its position, bit for bit this instance's {@link #encode} of the same projection,
+     * then {@link Rope#encode} (interleaved, rotaryDim = headDim; q to the queries, k to a buffer) and
+     * {@link PagedKvCache#write} of that k and the v rows (with an FP32 C, the k rotation rounded to FP16 as
+     * {@code rope_f32_h} does and v rounded to FP16 before the write). One dispatch ({@link #ropeKvPath}); unsupported
+     * calls throw {@link ComputeException.Code#UNSUPPORTED}. {@code errors} null: this call allocates its report and
+     * checks it when the encoder is submitted; else the next slot of the encoder's batch.
+     */
+    public GpuCommandEncoder encodeRopeKv(GpuCommandEncoder encoder, GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, RopeKv.Rows rows,
+            RopeKv.Target target, GpuCommandEncoder.ErrorBatch errors) {
+        Checks.notNull(encoder, "encoder");
+        var path = supportsRopeKv(a, w, packed, rows, target) ? ropeKvPath(a, w, packed, rows, target) : null;
+        if (path == null)
+            throw new ComputeException(ComputeException.Code.UNSUPPORTED, "the RoPE + KV-write fold doesn't take " + w + " with rows " + rows
+                    + (foldEnabled ? "" : " (dynamismlkernels.fold=false)"));
+        target.check(1);
+        Checks.range(a, 0, w.cols(), 2, "A");
+        Checks.range(packed, 0, w.bytes() / 4, 4, "weights");
+        if (rows.q() > 0) Checks.range(target.queries(), 0, rows.q(), output.bytes(), "queries");
+        var config = target.cache().config();
+        try (var write = target.cache().fusedWrite(encoder, target.layer(), target.sequence(), target.position(), 1);
+             var slot = errors != null ? errors.next(encoder) : device.allocate(KernelErrors.descriptor().withLabel("rope-kv-fold-errors"))) {
+            if (errors == null) encoder.resetErrors(slot);
+            if (path == Path.PACKED_KV) {
+                boolean q6 = w.format() == QuantizedMatrix.Format.Q6K, values = rows.v() > 0;
+                String kernel = q6 ? "gemm_q6k_kv_fold" : "gemm_q4k_kv_fold";
+                var pipeline = pipelines.computeIfAbsent(kernel + "/" + values, key -> {
+                    var accesses = new java.util.ArrayList<>(List.of(Access.READ, Access.READ));
+                    if (q6) accesses.add(Access.READ);
+                    accesses.addAll(List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ_WRITE));
+                    return device.pipeline(GemmF16.KERNELS.pipeline(kernel, accesses, types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE),
+                            Map.of("TPC", threads, "FOLD_VALUES", values ? 1 : 0)));
+                });
+                byte[] params = ParameterLayout.of(GemmF16.KERNELS, kernel).block().u32("headDim", config.headDim()).u32("pageSize", write.pageSize())
+                        .u32("position", target.position()).u32("reservedTokens", write.reservedTokens()).u32("tablePositions", target.table().positions())
+                        .bytes();
+                var bindings = new java.util.HashMap<Integer, GpuBuffer>();
+                int at = 0;
+                bindings.put(at++, a);
+                bindings.put(at++, packed);
+                if (q6) bindings.put(at++, packed);
+                bindings.put(at++, target.positions());
+                bindings.put(at++, target.tableBuffer());
+                bindings.put(at++, values ? write.values() : write.keys());
+                bindings.put(at++, write.table());
+                bindings.put(at, slot);
+                encoder.dispatch(pipeline, bindings, params, packedGroups(KV_SHAPE, threads),
+                        (q6 ? "qgemm.skinny.q6k.kv" : "qgemm.skinny.q4k.kv") + (values ? ".fold-v" : ".fold-k"));
+            } else {
+                String kernel = ropeKvKernel(w.format(), output);
+                var pipeline = pipelines.computeIfAbsent("ROPEKV1/" + kernel, key -> device.pipeline(GemmF16.KERNELS.pipeline(kernel,
+                        List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ_WRITE, Access.READ_WRITE,
+                                Access.READ, Access.READ_WRITE),
+                        types(input, Precision.FP16), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE))));
+                var s = Shape.ofTransposedB(1, w.rows(), w.cols(), 1, 0);
+                byte[] params = ParameterLayout.of(GemmF16.KERNELS, kernel).block().u32("m", 1).u32("n", s.n()).u32("k", s.k()).u32("lda", s.lda())
+                        .u32("ldb", s.k()).u32("ldc", s.ldc()).f32("alpha", 1f).f32("beta", 0f).bool("transB", true).u32("strideA", s.strideA())
+                        .u32("strideB", 0).u32("strideC", s.strideC()).bool("transA", false).u32("bias", 0).u32("act", 0).bool("gated", false)
+                        .bool("residual", false).u32("qparams", w.parameterOffset() / 4).u32("qhigh", w.highOffset() / 4).u32("qRows", rows.q()).u32("kRows", rows.k()).u32("vRows", rows.v())
+                        .u32("headDim", config.headDim()).u32("kvHeads", config.kvHeads()).u32("pageSize", write.pageSize())
+                        .u32("position", target.position()).u32("reservedTokens", write.reservedTokens())
+                        .u32("tablePositions", target.table().positions()).bytes();
+                if (rows.q() == 0 && placeholders == null) placeholders = PipelineSet.compile(device, List.of());
+                GpuBuffer queries = rows.q() > 0 ? target.queries() : placeholders.placeholder();
+                encoder.dispatch(pipeline, Map.of(0, a, 1, packed, 2, queries, 3, target.positions(), 4, target.tableBuffer(), 5, write.keys(),
+                        6, write.values(), 7, write.table(), 8, slot), params, new Dimensions(w.rows() / SKINNY1_COLUMNS, 1, 1),
+                        Path.SKINNY1.label(w.format()) + ".fold");
+            }
+            if (errors == null) encoder.checkErrors(slot);
+        }
+        return encoder;
     }
 
     /** The 8B shapes of the single-row q|k|v dispatch (Phase 3): q 4096 x 4096, k and v 1024 x 4096. */

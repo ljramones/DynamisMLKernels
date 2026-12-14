@@ -32,6 +32,17 @@
 // Preconditions (the host's): units = k / 32 a multiple of 32, so every thread of a column set has a unit at every step
 // and a row's Q6_K records span whole uint4; n a multiple of 16, the grid n / 16 groups; A, W, C and the residual on 16
 // bytes; the parameters (and Q6_K's high bits) on 16 bytes in W, as QuantizedMatrix lays them out.
+//
+// ROPE_KV (Phase 3, 2026-12-14; gemm_rope_kv1_{q4k,q6k}[_h].slang, QuantizedGemm.encodeRopeKv): the RoPE + KV-write fold.
+// W's rows are q rows, then k rows, then v rows (p.qRows, p.kRows, p.vRows; any may be 0). Thread lane 0 of a column set
+// holds the pair (col0, col0 + 1), which is RoPE pair i = (col0 % headDim) / 2 of its head under the interleaved layout,
+// so the fold needs no exchange. From the store's value rounded to C's type, exactly as the separate kernels see it:
+//  - q rows: rope_body's rotation into C (bound to the rotated-q buffer), the same table element, products and add;
+//  - k rows: the rotation rounded to FP16, stored at kv_write's slot of the K pool;
+//  - v rows: the value as FP16 (C's rounding), at kv_write's slot of the V pool;
+// with rope's table check (DG_ERROR_INDEX, index 0; the pair is left unwritten) and kv_write's guard (nothing stored past
+// the reservation) and finiteness check (DG_ERROR_NONFINITE | 0x10 or 0x20 per word, index = the position). No bias,
+// gate or residual operands: C, then the fold's six buffers. The host requires beta = 0.
 #ifndef SKINNY1_Q6K
 #define SKINNY1_Q6K 0
 #endif
@@ -50,14 +61,27 @@
 [[vk::binding(1, 0)]] StructuredBuffer<uint4> b;
 #include "gemm_common.slang"
 #include "quant_common.slang"
+#ifdef ROPE_KV
+#include "dynamis/errors.slang"
+// The fold's operands after C (Metal numbers buffers in declaration order): rope's positions and table, kv_write's
+// pools (as halves), page table and error report
+[[vk::binding(3, 0)]] StructuredBuffer<uint> positions;
+[[vk::binding(4, 0)]] StructuredBuffer<float2> ropeTable;
+[[vk::binding(5, 0)]] RWStructuredBuffer<half> kPool;
+[[vk::binding(6, 0)]] RWStructuredBuffer<half> vPool;
+[[vk::binding(7, 0)]] StructuredBuffer<uint> pageTable;
+[[vk::binding(8, 0)]] RWStructuredBuffer<uint> errors;
+#endif
 [[vk::push_constant]] ConstantBuffer<GemmParams> p;
 // The epilogue (gemmEpilogue's, without the activation) as specialization constants. RESIDUAL 1: r + residual before
 // the rounding (the engine's o and down projections). BIAS (1 per column, 2 per row) and GATED are never set by
 // QuantizedGemm, whose route takes no bias or gate; they keep epBias and epGate referenced, so the Metal entry keeps the
 // generic kernels' six buffer slots, and Metal folds them away when the pipeline is specialized.
+#ifndef ROPE_KV
 [vk::constant_id(5)] const uint RESIDUAL = 0;
 [vk::constant_id(6)] const uint BIAS = 0;
 [vk::constant_id(7)] const uint GATED = 0;
+#endif
 
 static const uint THREADS = SKINNY1_THREADS;
 static const uint TPC = 32;   // threads per column set: the paired mapping
@@ -132,6 +156,7 @@ float3 run8(uint4 x, uint c0, uint c1, float3 s)
 }
 #endif
 
+#ifndef ROPE_KV
 // C[j] = fl(alpha acc) (+ fl(beta C[j])), then the epilogue in gemmEpilogue's order (no activation), rounded once:
 // gemmStore at row 0 of one matrix
 void store(uint j, float acc)
@@ -143,6 +168,94 @@ void store(uint j, float acc)
     if (RESIDUAL != 0) r = r + float(epResidual[j]);
     c[j] = OUT_T(r);
 }
+#else
+static const uint KV_NONFINITE_KEY = 0x10u;    // PagedKvCache.NONFINITE_KEY, with DG_ERROR_NONFINITE
+static const uint KV_NONFINITE_VALUE = 0x20u;  // PagedKvCache.NONFINITE_VALUE, with DG_ERROR_NONFINITE
+
+// Whether a half is a NaN or an infinity (the widening keeps both)
+bool halfNonfinite(half h) { return !dg_is_finite(float(h)); }
+
+// Element e of KV head h at the step's position, in halves: kv_write's word address times 2 (plus e's parity)
+uint kvSlot(uint h, uint e)
+{
+    uint pos = p.position;
+    return ((pageTable[pos / p.pageSize] * p.kvHeads + h) * p.pageSize + pos % p.pageSize) * p.headDim + e;
+}
+
+// The fold's operands that don't depend on the sums, read before the main loop so that their latency hides under it
+// (Phase 3 timing: read after the tree they cost ~1 us per dispatch): rope's position and the table's (cos, sin) for the
+// pair at row j, and the pair's KV slot (kv_write's address, in halves)
+struct FoldOperands
+{
+    uint position;
+    float2 cs;
+    uint at;
+};
+
+FoldOperands foldOperands(uint j)
+{
+    FoldOperands o;
+    uint kStart = p.qRows, vStart = p.qRows + p.kRows;
+    o.position = positions[0];
+    o.cs = float2(0.0f, 0.0f);
+    o.at = 0;
+    if (j < vStart && o.position < p.tablePositions)
+    {
+        uint e = j < kStart ? j % p.headDim : (j - kStart) % p.headDim;
+        o.cs = ropeTable[o.position * (p.headDim / 2) + e / 2];
+    }
+    if (j >= kStart && p.position < p.reservedTokens)
+    {
+        uint r = j < vStart ? j - kStart : j - vStart;
+        o.at = kvSlot(r / p.headDim, r % p.headDim);
+    }
+    return o;
+}
+
+// Rows j and j + 1 (j even) from their sums: the store's value (beta 0, no epilogue) rounded to C's type, then RoPE and
+// the KV write as the separate kernels do them (header), with the operands foldOperands read
+void foldPair(uint j, float acc0, float acc1, FoldOperands o)
+{
+    OUT_T h0 = OUT_T(p.alpha * acc0), h1 = OUT_T(p.alpha * acc1);
+    uint kStart = p.qRows, vStart = p.qRows + p.kRows;
+    if (j < vStart)
+    {
+        bool isQ = j < kStart;
+        if (o.position >= p.tablePositions)
+        {
+            if (j == 0 || j == kStart) dg_report_error(errors, DG_ERROR_INDEX, 0u);
+            return;
+        }
+        // rope_body: a and b as read back from C, the table's (cos, sin) of pair e / 2, two products and an unfused add each
+        float a = float(h0), b = float(h1);
+        float2 cs = o.cs;
+        float sn = cs.y;
+        float y0 = a * cs.x - b * sn;
+        float y1 = a * sn + b * cs.x;
+        if (isQ)
+        {
+            c[j] = OUT_T(y0);
+            c[j + 1] = OUT_T(y1);
+            return;
+        }
+        half k0 = half(y0), k1 = half(y1);
+        if (p.position >= p.reservedTokens) return;
+        uint at = o.at;
+        kPool[at] = k0;
+        kPool[at + 1] = k1;
+        if (halfNonfinite(k0) || halfNonfinite(k1)) dg_report_error(errors, DG_ERROR_NONFINITE | KV_NONFINITE_KEY, p.position);
+    }
+    else
+    {
+        half v0 = half(h0), v1 = half(h1);
+        if (p.position >= p.reservedTokens) return;
+        uint at = o.at;
+        vPool[at] = v0;
+        vPool[at + 1] = v1;
+        if (halfNonfinite(v0) || halfNonfinite(v1)) dg_report_error(errors, DG_ERROR_NONFINITE | KV_NONFINITE_VALUE, p.position);
+    }
+}
+#endif
 
 [shader("compute")]
 [numthreads(SKINNY1_THREADS, 1, 1)]
@@ -151,6 +264,9 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     uint lid = local.x, lane = lid % TPC;
     uint col0 = group.x * (THREADS / TPC * CPT) + lid / TPC * CPT;
     uint units = p.k / 32;
+#ifdef ROPE_KV
+    FoldOperands fold = foldOperands(col0);
+#endif
     // uint4 index of each column's unit 0: 32 nibble codes per uint4
     uint code0 = col0 * units, code1 = code0 + units;
 #if SKINNY1_Q6K
@@ -253,8 +369,12 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     GroupMemoryBarrierWithGroupSync();
     if (lane == 0)
     {
+#ifdef ROPE_KV
+        foldPair(col0, red[0][lid], red[1][lid], fold);
+#else
         store(col0, red[0][lid]);
         store(col0 + 1, red[1][lid]);
+#endif
     }
     // generic SKINNY's rows loop ends every row with this barrier; kept so both kernels synchronize the same way
     GroupMemoryBarrierWithGroupSync();

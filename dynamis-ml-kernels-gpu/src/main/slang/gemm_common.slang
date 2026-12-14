@@ -27,6 +27,17 @@ struct GemmParams
     uint qparams;   // the first word of the block parameters in the packed B (format and block: constants)
     uint qhigh;     // the first word of Q5K's and Q6K's high bits
 #endif
+#ifdef ROPE_KV
+    uint qRows;           // the RoPE + KV-write fold (gemm_q_skinny1_body.slang): q rows, then k rows, then v rows
+    uint kRows;
+    uint vRows;
+    uint headDim;
+    uint kvHeads;
+    uint pageSize;
+    uint position;        // the KV slot's position (kv_write's position)
+    uint reservedTokens;  // the sequence's reserved tokens (kv_write's guard)
+    uint tablePositions;  // rows of the RoPE table (rope's bound)
+#endif
 #ifdef GROUPED
     uint count;     // problems
     uint aLength;   // the buffers' lengths in elements: problems outside them are skipped and reported
@@ -52,6 +63,8 @@ struct GemmProblem
 };
 
 [[vk::binding(2, 0)]] RWStructuredBuffer<OUT_T> c;
+#ifndef ROPE_KV
 [[vk::binding(3, 0)]] RWStructuredBuffer<OUT_T> epBias;
 [[vk::binding(4, 0)]] RWStructuredBuffer<OUT_T> epGate;
 [[vk::binding(5, 0)]] RWStructuredBuffer<OUT_T> epResidual;
+#endif
