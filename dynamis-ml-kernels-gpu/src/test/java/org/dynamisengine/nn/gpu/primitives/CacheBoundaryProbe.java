@@ -160,8 +160,9 @@ class CacheBoundaryProbe {
                 new Cell("q|k|v 1-row, Q6_K v", "qkv", List.of(q, k, v6)),
                 new Cell("up 14336x4096 Q4_K", "skinny", List.of(up)),
                 new Cell("up+gate fused 2x14336x4096 Q4_K", "upgate", List.of(up, up)),
-                new Cell("down 4096x14336 Q4_K", "skinny", List.of(down4)),
-                new Cell("down 4096x14336 Q6_K", "skinny", List.of(down6)),
+                new Cell("o 4096x4096 Q4_K (residual)", "residual", List.of(q)),
+                new Cell("down 4096x14336 Q4_K", "residual", List.of(down4)),
+                new Cell("down 4096x14336 Q6_K", "residual", List.of(down6)),
                 new Cell("head 128256x4096 Q6_K", "head", List.of(head)));
         var report = new StringBuilder("GEMV-SHAPES subject | bytes per call MB | copies | us per call | GB/s | repeats\n");
         boolean first = true;
@@ -177,7 +178,7 @@ class CacheBoundaryProbe {
                 for (int m = 0; m < cell.m().size(); m++) packed.add(tiled(cell.m().get(m), 7 + m));
                 int n = (int) Math.max(1, Math.ceilDiv(256L << 20, cell.bytes()));
                 var copies = new ArrayList<List<GpuBuffer>>();
-                try (var ga = buffer(ab.length); var gc = buffer(4L * 128256)) {
+                try (var ga = buffer(ab.length); var gc = buffer(4L * 128256); var gr = buffer(2L * 4096)) {
                     for (int c = 0; c < n; c++) {
                         var set = new ArrayList<GpuBuffer>();
                         for (byte[] b : packed) set.add(buffer(b.length));
@@ -199,6 +200,9 @@ class CacheBoundaryProbe {
                             switch (cell.route()) {
                                 case "qkv" -> g.encodePackedQkv(e, ga, m.get(0), set.get(0), m.get(1), set.get(1), m.get(2), set.get(2), gc);
                                 case "upgate" -> g.encodeFusedQ4kUpGate(e, ga, m.get(0), set.get(0), m.get(1), set.get(1), gc);
+                                // the engine's o and down carry the residual add; with it, down takes the packed down kernel
+                                case "residual" -> g.encode(e, ga, m.get(0), set.get(0), gc, GemmF16.Shape.ofTransposedB(1, m.get(0).rows(), m.get(0).cols(), 1, 0),
+                                        GemmF16.Epilogue.NONE.withResidual(), null, null, gr);
                                 case "head" -> hg.encode(e, ga, m.get(0), set.get(0), gc, GemmF16.Shape.ofTransposedB(1, m.get(0).rows(), m.get(0).cols(), 1, 0));
                                 default -> g.encode(e, ga, m.get(0), set.get(0), gc, GemmF16.Shape.ofTransposedB(1, m.get(0).rows(), m.get(0).cols(), 1, 0));
                             }
