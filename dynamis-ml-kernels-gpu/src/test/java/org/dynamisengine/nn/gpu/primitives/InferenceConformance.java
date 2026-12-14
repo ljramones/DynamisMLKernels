@@ -363,6 +363,95 @@ abstract class InferenceConformance {
         }
     }
 
+    /**
+     * Phase 3 (2026-12-14): Norms' fast RMS kernel (norm_rms_fast_*, on devices with fixed 32-wide subgroups) gives the
+     * portable kernel's bits (norm_*), byte for byte: every input and output type, both modes, one row and many (more than
+     * a grid row's worth is not needed: the grid only numbers the groups), rows with gaps between them that neither kernel
+     * may touch, widths from 1 to Norms.FAST_MAX_N, and values with signed zeros, subnormals, a wide range, rows of
+     * zeros, infinities and NaNs. Skipped where the device doesn't run the fast kernel (-Ddynamismlkernels.norms.fast=force
+     * runs it on MoltenVK, whose reported subgroup sizes include 32).
+     */
+    @Test void fastRmsNormEqualsThePortableKernel() {
+        try (var probe = Norms.create(device, Precision.FP32, Precision.FP32)) {
+            Assumptions.assumeTrue(probe.fastRoute(), "the fast RMS kernel doesn't run on " + device.adapter().name());
+        }
+        // rows, n, ldx, ldy
+        int[][] shapes = {{1, 4096, 4096, 4096}, {16, 4096, 4096, 4096}, {3, 4096, 4100, 4104}, {33, 4096, 4096, 4096},
+                {2, 1, 1, 1}, {3, 7, 9, 8}, {4, 300, 300, 302}, {2, 256, 256, 256}, {3, 4095, 4095, 4096}, {2, 2049, 2050, 2049}};
+        var r = new SplittableRandom(20261214);
+        int cases = 0;
+        for (var in : Precision.values()) for (var out : Precision.values()) for (boolean repro : new boolean[] {false, true}) {
+            var options = new org.dynamisengine.gpu.api.compute.kit.KitOptions(repro, false);
+            try (var fast = options.call(() -> Norms.create(device, in, out, true));
+                 var portable = options.call(() -> Norms.create(device, in, out, false))) {
+                assertTrue(fast.fastRoute(), "the fast kernel is compiled");
+                assertFalse(portable.fastRoute(), "the portable instance runs norm_*");
+                for (int[] sh : shapes) {
+                    int rows = sh[0], n = sh[1], ldx = sh[2], ldy = sh[3];
+                    var s = new Norms.Shape(rows, n, ldx, n, n, ldy, 1e-5f);
+                    float[] x = new float[(rows - 1) * ldx + n], w = new float[n];
+                    for (int row = 0; row < rows; row++) normRow(x, row * ldx, n, row, r, in);
+                    for (int j = 0; j < n; j++) w[j] = j % 97 == 5 ? 0f : (float) (r.nextDouble() * 4 - 2);
+                    int yElements = (rows - 1) * ldy + n;
+                    // the fill: signaling NaNs (FP16 0x7D5B in both halves, FP32 0x7FA5A5A5), which no arithmetic gives
+                    int fillWord = out == Precision.FP16 ? 0x7D5B7D5B : 0x7FA5A5A5;
+                    byte[][] got = new byte[2][];
+                    for (int k = 0; k < 2; k++) {
+                        var norms = k == 0 ? fast : portable;
+                        try (var gx = buffer(encode(x, in).length); var gw = buffer(4L * n); var gy = buffer(encode(new float[yElements], out).length);
+                             var e = device.encoder()) {
+                            e.upload(gx, encode(x, in)).upload(gw, encode(w, Precision.FP32)).fill(gy, fillWord);
+                            norms.encode(e, Norms.Kind.RMS, gx, null, null, gw, null, gy, s);
+                            var ry = e.download(gy);
+                            try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                            got[k] = ry.bytes();
+                        }
+                    }
+                    String what = in + "->" + out + (repro ? " fast exact" : " default") + " rows " + rows + " n " + n + " ldx " + ldx + " ldy " + ldy;
+                    int unit = out.bytes(), first = -1;
+                    for (int i = 0; i < got[0].length && first < 0; i++) if (got[0][i] != got[1][i]) first = i / unit;
+                    assertEquals(-1, first, what + ": the fast kernel differs from norm_* first at element " + first);
+                    // every row element written; the gaps keep the fill
+                    var b = ByteBuffer.wrap(got[0]).order(ByteOrder.LITTLE_ENDIAN);
+                    for (int row = 0; row < rows; row++) for (int j = 0; j < ldy && row * ldy + j < yElements; j++) {
+                        int i = row * ldy + j;
+                        int bits = unit == 2 ? b.getShort(2 * i) & 0xFFFF : b.getInt(4 * i);
+                        int filled = unit == 2 ? fillWord & 0xFFFF : fillWord;
+                        if (j < n) assertNotEquals(filled, bits, what + ": y[" + row + "][" + j + "] unwritten");
+                        else assertEquals(filled, bits, what + ": the gap after row " + row + " was written at " + j);
+                    }
+                    cases++;
+                }
+            }
+        }
+        assertEquals(2 * 2 * 2 * shapes.length, cases);
+    }
+
+    /**
+     * Row {@code row}'s n values from {@code off}, by row: N(0, 1); a wide range with signed zeros and subnormals of the
+     * input type; tiny (the mean square below eps); outliers; all zeros; one infinity; one NaN.
+     */
+    static void normRow(float[] x, int off, int n, int row, SplittableRandom r, Precision in) {
+        boolean half = in == Precision.FP16;
+        for (int j = 0; j < n; j++) {
+            float v = switch (row % 7) {
+                case 0 -> (float) r.nextGaussian();
+                case 1 -> switch (r.nextInt(16)) {
+                    case 0 -> 0f;
+                    case 1 -> -0f;
+                    case 2 -> (r.nextBoolean() ? -1 : 1) * (half ? Float.float16ToFloat((short) r.nextInt(1, 0x400)) : Float.intBitsToFloat(r.nextInt(1, 0x800000)));
+                    default -> (float) ((r.nextBoolean() ? -1 : 1) * Math.scalb(1.0 + r.nextDouble(), r.nextInt(-14, 15)));
+                };
+                case 2 -> (float) (1e-3 * r.nextGaussian());
+                case 3 -> r.nextInt(256) == 0 ? (float) ((r.nextBoolean() ? -1 : 1) * (10 + 30 * r.nextDouble())) : (float) (0.05 * r.nextGaussian());
+                case 4 -> 0f;
+                case 5 -> j == n / 2 ? Float.POSITIVE_INFINITY : (float) r.nextGaussian();
+                default -> j == n / 3 ? Float.NaN : (float) r.nextGaussian();
+            };
+            x[off + j] = half ? Float.float16ToFloat(Float.floatToFloat16(v)) : v;
+        }
+    }
+
     // --- sampling --------------------------------------------------------------------------------------------------
 
     /** Row r draws the token at position {@code first + r}. */

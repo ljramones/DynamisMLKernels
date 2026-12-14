@@ -59,6 +59,10 @@ norm_f32 norm_f32.slang norm_f32
 norm_f32_h norm_f32_h.slang norm_f32_h
 norm_f16 norm_f16.slang norm_f16
 norm_f16_h norm_f16_h.slang norm_f16_h
+norm_rms_fast_f32 norm_rms_fast_f32.slang norm_rms_fast_f32
+norm_rms_fast_f32_h norm_rms_fast_f32_h.slang norm_rms_fast_f32_h
+norm_rms_fast_f16 norm_rms_fast_f16.slang norm_rms_fast_f16
+norm_rms_fast_f16_h norm_rms_fast_f16_h.slang norm_rms_fast_f16_h
 rope_f32 rope_f32.slang rope_f32
 rope_f32_h rope_f32_h.slang rope_f32_h
 rope_f16 rope_f16.slang rope_f16

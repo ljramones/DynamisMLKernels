@@ -54,7 +54,9 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  *       against a Java emulation of the contract's fixed tree, fl(1/n) mean and {@link Norms#fixedRsqrt}; default: the
  *       contract's bound against {@link Norms#exact}, and the bits against the emulation with a correctly rounded
  *       rsqrt, reported). Then the hand MSL prototypes ({@code normspeed/norm_speed_hand.metal}, test resources) against
- *       Norms' own output: they must be bit-identical in both modes, four trials. The copy floor must copy.
+ *       Norms' own output: they must be bit-identical in both modes, four trials. The copy floor must copy. Since
+ *       Phase 3's fast route (2026-12-14) Norms runs norm_rms_fast_* here; {@link #checkRoutes} compares it with the
+ *       portable kernel norm_* (forced) byte for byte, both modes, FP16 and FP32 output, four trials.
  *   <li>{@link #speed} (a timing window): every arm in three ways: one call per encoder, encoders back to back
  *       ({@code single}); chains of N dependent calls per encoder, the output of each the input of the next (ping-pong
  *       between two buffers; {@code chain64}, {@code chain512}); and a profiled chain of 64 ({@code profiled}: the
@@ -65,7 +67,8 @@ import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
  *       ({@link GpuSubmission#gpuTime}), which excludes host submission; {@code marginal} is the per-call cost from
  *       chain64 to chain512, which removes the per-encoder cost.
  * </ul>
- * Arms: {@code dmk-default} (Norms, default mode), {@code dmk-fast-exact} (Norms, fast exact mode), the hand
+ * Arms: {@code dmk-default} (Norms, default mode), {@code dmk-fast-exact} (Norms, fast exact mode), {@code dmk-portable}
+ * (Norms, default mode, the portable kernel norm_f16_h forced: the shipped kernel before Phase 3), the hand
  * prototypes {@code hand-tree1}, {@code hand-fast256}, {@code hand-simd32} (default mode; same bits as dmk-default),
  * and the floors {@code floor-copy} (y = x, Norms' loop shape) and {@code floor-empty} (an empty kernel).
  * Properties: {@code phase3.normSpeed=true} (required), {@code phase3.normSpeed.out} (a directory for the report and
@@ -150,6 +153,11 @@ class NormSpeedProbe {
 
     static Norms norms(GpuDevice device, boolean reproducible) {
         return new KitOptions(reproducible, false).call(() -> Norms.create(device, Precision.FP16, Precision.FP16));
+    }
+
+    /** Norms with FP16 x and {@code output}; {@code allowFast} false: the portable kernel norm_* for every shape (Phase 3, 2026-12-14). */
+    static Norms norms(GpuDevice device, boolean reproducible, Precision output, boolean allowFast) {
+        return new KitOptions(reproducible, false).call(() -> Norms.create(device, Precision.FP16, output, allowFast));
     }
 
     static String limits(GpuComputePipeline p) {
@@ -362,16 +370,76 @@ class NormSpeedProbe {
                 }
             }
         }
+        var routeFailures = checkRoutes(trials, report);
         report.append(dmkFailures.isEmpty()
                 ? "NORM-CHECK verdict dmk: PASS (fast exact bit-identical to the emulated contract; default within the contract bound and <= 1 ulp of the emulated tree; every trial)\n"
                 : "NORM-CHECK verdict dmk: FAIL\n" + String.join("\n", dmkFailures) + "\n");
         report.append(handFailures.isEmpty()
                 ? "NORM-CHECK verdict hand: IDENTICAL (every prototype bit-identical to Norms in both modes, every trial; the copy floor copies)\n"
                 : "NORM-CHECK verdict hand: NOT IDENTICAL\n" + String.join("\n", handFailures) + "\n");
+        report.append(routeFailures.isEmpty()
+                ? "NORM-CHECK verdict route: IDENTICAL (norm_rms_fast_f16_h and norm_rms_fast_f16 bit-identical to norm_f16_h and norm_f16 in both modes, every trial)\n"
+                : "NORM-CHECK verdict route: NOT IDENTICAL\n" + String.join("\n", routeFailures) + "\n");
         report.append('\n').append(pipes);
         publish(report.toString(), "norm-check.txt");
-        // the test fails only on Norms itself; the prototypes' verdict is read by check.sh
+        // the test fails on Norms itself and on the fast route; the prototypes' verdict is read by check.sh
         assertTrue(dmkFailures.isEmpty(), String.join("; ", dmkFailures));
+        assertTrue(routeFailures.isEmpty(), String.join("; ", routeFailures));
+    }
+
+    /** FP32 output's fill: a NaN payload no kernel writes. */
+    static final int UNWRITTEN_F32 = 0x7FA5A5A5;
+
+    /**
+     * Phase 3 (2026-12-14): Norms' fast route (norm_rms_fast_*, what {@link Norms#create} now runs here) against the portable
+     * kernel (norm_*, the shipped kernel, forced), byte for byte: both modes, FP16 and FP32 output, every trial. The fast
+     * route must be the one compiled (this probe runs on Metal), and every output element written.
+     */
+    List<String> checkRoutes(List<Trial> trials, StringBuilder report) {
+        var failures = new ArrayList<String>();
+        for (var out : List.of(Precision.FP16, Precision.FP32)) {
+            int fill = out == Precision.FP16 ? UNWRITTEN : UNWRITTEN_F32;
+            for (boolean r : new boolean[] {false, true}) {
+                String mode = r ? "fast-exact" : "default";
+                try (Norms fast = norms(device, r, out, true); Norms portable = norms(device, r, out, false)) {
+                    String what = "FP16 -> " + out + ", " + mode;
+                    if (!fast.fastRoute()) failures.add(what + ": the fast route was not compiled on this device");
+                    if (portable.fastRoute()) failures.add(what + ": the portable instance compiled the fast route");
+                    for (var trial : trials) {
+                        byte[] f, p;
+                        try (var gx = buffer(2L * D); var gw = buffer(4L * D); var yf = buffer((long) out.bytes() * D); var yp = buffer((long) out.bytes() * D);
+                             var e = device.encoder()) {
+                            e.upload(gx, halfBytes(trial.x())).upload(gw, floatBytes(trial.w())).fill(yf, fill).fill(yp, fill);
+                            normsCall(fast, gw).encode(e, gx, yf);
+                            normsCall(portable, gw).encode(e, gx, yp);
+                            var rf = e.download(yf);
+                            var rp = e.download(yp);
+                            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+                            f = rf.bytes();
+                            p = rp.bytes();
+                        }
+                        int differ = 0, unwritten = 0, first = -1;
+                        var bf = ByteBuffer.wrap(f).order(ByteOrder.LITTLE_ENDIAN);
+                        var bp = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN);
+                        for (int i = 0; i < D; i++) {
+                            int a = out == Precision.FP16 ? bf.getShort(2 * i) & 0xFFFF : bf.getInt(4 * i);
+                            int b = out == Precision.FP16 ? bp.getShort(2 * i) & 0xFFFF : bp.getInt(4 * i);
+                            if (a != b && differ++ == 0) first = i;
+                            if (out == Precision.FP16 ? a == (fill & 0xFFFF) : a == fill) unwritten++;
+                        }
+                        String firstDiff = first < 0 ? "" : String.format(Locale.ROOT, " [element %d: fast %s, portable %s]", first,
+                                out == Precision.FP16 ? String.format("%04x", bf.getShort(2 * first) & 0xFFFF) : String.format("%08x", bf.getInt(4 * first)),
+                                out == Precision.FP16 ? String.format("%04x", bp.getShort(2 * first) & 0xFFFF) : String.format("%08x", bp.getInt(4 * first)));
+                        report.append(String.format(Locale.ROOT, "route %s | %s | %s | fast (%s) vs portable (%s): %d differ, %d unwritten%s%n",
+                                Norms.fastKernel(Precision.FP16, out), mode, trial.name(), fast.fastRoute() ? "norm_rms_fast" : "NOT COMPILED",
+                                Norms.kernel(Precision.FP16, out), differ, unwritten, firstDiff));
+                        if (differ != 0) failures.add(what + ", " + trial.name() + ": " + differ + " differ" + firstDiff);
+                        if (unwritten != 0) failures.add(what + ", " + trial.name() + ": " + unwritten + " elements unwritten");
+                    }
+                }
+            }
+        }
+        return failures;
     }
 
     // --- speed (timing window) ---------------------------------------------------------------------------------------
@@ -477,6 +545,7 @@ class NormSpeedProbe {
         float[] w = new float[D];
         for (int i = 0; i < D; i++) { x[i] = f16(rnd.nextGaussian()); w[i] = (float) (0.5 + rnd.nextDouble()); }
         try (Norms fast = norms(device, false); Norms repro = norms(device, true);
+             Norms portable = norms(device, false, Precision.FP16, false);
              var ga = buffer(2L * D); var gb = buffer(2L * D); var gw = buffer(4L * D)) {
             try (var e = device.encoder()) {
                 e.upload(ga, halfBytes(x));
@@ -485,8 +554,10 @@ class NormSpeedProbe {
                 try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
             }
             var arms = new ArrayList<Arm>();
-            arms.add(new Arm("dmk-default", "Norms RMS, FP16 in and out, default mode (device rsqrt), as MetalGraph encodes it", normsCall(fast, gw)));
-            arms.add(new Arm("dmk-fast-exact", "Norms RMS, fast exact mode (fl(1/n) mean, fixedRsqrt)", normsCall(repro, gw)));
+            String route = fast.fastRoute() ? "norm_rms_fast_f16_h" : "norm_f16_h";
+            arms.add(new Arm("dmk-default", "Norms RMS, FP16 in and out, default mode (device rsqrt), as MetalGraph encodes it (" + route + ")", normsCall(fast, gw)));
+            arms.add(new Arm("dmk-fast-exact", "Norms RMS, fast exact mode (fl(1/n) mean, fixedRsqrt) (" + route + ")", normsCall(repro, gw)));
+            arms.add(new Arm("dmk-portable", "Norms RMS, default mode, the portable kernel forced (norm_f16_h, the shipped kernel before Phase 3)", normsCall(portable, gw)));
             for (var h : HANDS) {
                 if (h.norm() && !hands) continue;
                 arms.add(new Arm(h.name(), h.what(), handCall(pipeline(h, false), h.name(), gw)));
