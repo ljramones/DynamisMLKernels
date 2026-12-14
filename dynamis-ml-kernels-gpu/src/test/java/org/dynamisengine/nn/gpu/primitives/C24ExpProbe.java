@@ -1,0 +1,843 @@
+package org.dynamisengine.nn.gpu.primitives;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.SplittableRandom;
+import java.util.function.Consumer;
+import java.util.stream.IntStream;
+import org.dynamisengine.gpu.api.compute.Access;
+import org.dynamisengine.gpu.api.compute.Backend;
+import org.dynamisengine.gpu.api.compute.BindingLayout;
+import org.dynamisengine.gpu.api.compute.BufferDescriptor;
+import org.dynamisengine.gpu.api.compute.BufferUsage;
+import org.dynamisengine.gpu.api.compute.Dimensions;
+import org.dynamisengine.gpu.api.compute.GpuBuffer;
+import org.dynamisengine.gpu.api.compute.GpuCapabilities;
+import org.dynamisengine.gpu.api.compute.GpuCommandEncoder;
+import org.dynamisengine.gpu.api.compute.GpuComputePipeline;
+import org.dynamisengine.gpu.api.compute.GpuDevice;
+import org.dynamisengine.gpu.api.compute.GpuSubmission;
+import org.dynamisengine.gpu.api.compute.KernelBundle;
+import org.dynamisengine.gpu.api.compute.Placement;
+import org.dynamisengine.gpu.api.compute.PipelineDescriptor;
+import org.dynamisengine.gpu.api.compute.kit.KernelDispatch;
+import org.dynamisengine.gpu.api.compute.kit.ParameterLayout;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+
+/**
+ * Phase 3 item A (the maintainer, 2026-12-14 10:00), opt-in: the price of C2.4's software exp on the Metal kernels the
+ * engine runs ({@code attn_decode_metal_*}), and why the contract keeps it. One query row of the Llama 3.1 8B shape (32
+ * query heads, 8 KV heads, D = 128, FP16 KV, 64-token pages) at 4,352 and 33,024 keys, the middle of the engine's 4K and
+ * 32K decode windows (NSG 4 at both, the engine's plan: {@link DecodeAttention#plan}).
+ * <ul>
+ *   <li><b>Arms</b> (the stream kernel and the level-2 reduce, both with the arm's exp): {@code software} the shipped
+ *       pipelines (arm 1); {@code software-recompiled} the shipped MSL unchanged, compiled through this probe's path (a
+ *       control: the same bits, and its time difference from arm 1 is the harness's noise floor); {@code hw-exp2-fast}
+ *       {@code fa_exp} as {@code x < -70 ? 0 : fast::exp2(x log2 e)} (arm 2, the hardware exp2 bound; llama.cpp's
+ *       fast-math exp); {@code hw-exp2-precise} the same with {@code precise::exp2}; {@code exp-free} {@code 1 + x}, no exp
+ *       at all (a timing floor for any exp; wrong values). The variant arms exist only here, compiled from the shipped text
+ *       with that one line replaced: test-only, never routed.
+ *   <li><b>Cases:</b> decode (1 row, one row per group: the engine's plan) and a 2-row pass with two rows per group (the
+ *       shipped {@code attn_decode_metal_*_2} kernels, whose K/V loads serve both rows): twice the exp work per group and
+ *       byte, a proxy for the shared-KV-read restructure (a group serving its KV head's query heads).
+ *   <li>{@link #check} (no timing): the probe's own dispatch of each software arm equals {@link DecodeAttention#encode}
+ *       bit for bit, and encode equals the CPU twin ({@link DecodeAttention#reference}); the hardware arms' FP16 outputs
+ *       are compared with encode's (elements differing, max ulp).
+ *   <li>{@link #speed} (a timing window): rounds; in each, encoders of 32 calls (one token's layers) of one arm each, the
+ *       arms interleaved encoder by encoder (order reversed in odd rounds) until each arm has {@code phase3.c24Exp.seconds}
+ *       of GPU work, all recorded first and submitted back to back, the KV cold (one rotation through copies totalling at
+ *       least 256 MiB, shared by the arms). {@code -Dphase3.c24Exp.mode=cells} times one cell per arm per round instead
+ *       (the first campaign's mode). Times are the command buffers' GPU time ({@link GpuSubmission#gpuTime}), unprofiled,
+ *       per call (and the median encoder's, by encoder). The bound is software minus hw-exp2-fast, paired within each
+ *       round, times 32 layers. Before any timing, the software arms are checked against encode as in {@link #check}.
+ *   <li>{@link #divergence} (no timing): the hardware exp against the contract's software exp over every FP32 input C2.4's
+ *       exp can see ([-70, 0]; below -70 every arm gives 0): Metal's {@code fast::}/{@code precise::} {@code exp2} and
+ *       {@code exp} (hand MSL, DynamisGPU's compile options), the test-only Slang probe {@code exp_probe} on Metal and,
+ *       with {@code -Ddynamisgpu.vk.loader}, on Vulkan (MoltenVK here), and the CPU (correctly rounded up to a double
+ *       rounding). Each against the contract and the backends against each other: elements differing and max ulp.
+ * </ul>
+ * Properties: {@code phase3.c24Exp=true} (required), {@code phase3.c24Exp.out} (a directory for reports and JSON lines),
+ * {@code phase3.c24Exp.tag} (default {@code run}), {@code phase3.c24Exp.rounds} (default 15), {@code phase3.c24Exp.seconds}
+ * (GPU seconds per arm per round, or per cell; default 0.4), {@code phase3.c24Exp.mode} ({@code encoders}, the default, or {@code cells}), {@code phase3.c24Exp.keys} (default {@code 4352,33024}), {@code phase3.c24Exp.rows} (default {@code 1,2}),
+ * {@code phase3.c24Exp.stride} (divergence: 1, every input, the default). Run with
+ * {@code -Dcompute.metal.required=true -Dphase3.c24Exp=true -Dtest=C24ExpProbe#check} (or {@code #speed},
+ * {@code #divergence}).
+ */
+@EnabledIfSystemProperty(named = "compute.metal.required", matches = "true")
+@EnabledIfSystemProperty(named = "phase3.c24Exp", matches = "true")
+class C24ExpProbe {
+    static final Duration WAIT = Duration.ofSeconds(120);
+    static final int HEADS = 32, KV_HEADS = 8, D = 128, PAGE = 64, LAYERS = 32, CALLS_PER_ENCODER = 32;
+    static final float SCALE = (float) (1 / Math.sqrt(D));
+    static final long COLD_BYTES = 256L << 20;
+    /** An FP16 NaN pattern no kernel writes: an output a kernel left unwritten can't match. */
+    static final int UNWRITTEN = 0x7C017C01;
+    /** The shipped definition the hardware arms replace (attn_decode_metal.metal); it must occur exactly once. */
+    static final String FA_EXP = "static inline float fa_exp(float x) { return x < -70.0f ? 0.0f : fa_repro_exp(x); }";
+    GpuDevice device;
+
+    @BeforeEach void open() { device = new org.dynamisengine.gpu.metal.MetalProvider().adapters().getFirst().open(); }
+    @AfterEach void close() { if (device != null) device.close(); }
+
+    GpuBuffer buffer(long bytes) {
+        return device.allocate(new BufferDescriptor(Math.max(4, (bytes + 3) & ~3L),
+                EnumSet.of(BufferUsage.STORAGE, BufferUsage.TRANSFER_SOURCE, BufferUsage.TRANSFER_DESTINATION), Placement.PRIVATE));
+    }
+
+    static int[] keys() { return ints("phase3.c24Exp.keys", "4352,33024"); }
+
+    /** Query rows per pass: 1 (decode; one row per group) and 2 (two rows per group, sharing each K/V load). */
+    static int[] rows() { return ints("phase3.c24Exp.rows", "1,2"); }
+
+    static int[] ints(String property, String fallback) {
+        return Arrays.stream(System.getProperty(property, fallback).split(",")).map(String::trim)
+                .filter(s -> !s.isEmpty()).mapToInt(Integer::parseInt).toArray();
+    }
+
+    // --- the arms ----------------------------------------------------------------------------------------------------
+
+    enum Arm {
+        SOFTWARE("software", null, "the shipped pipelines (DecodeAttention.metalStream / metalReduce): the kit's software exp (arm 1)"),
+        RECOMPILED("software-recompiled", null,
+                "the shipped MSL unchanged, compiled through the probe's path (control: same bits; its difference from arm 1 is the noise floor)"),
+        HW_FAST("hw-exp2-fast", "fast::exp2(x * 1.442695040888963f)",
+                "fa_exp = x < -70 ? 0 : fast::exp2(x log2 e): the hardware exp2, llama.cpp's fast-math exp (arm 2; bits differ)"),
+        HW_PRECISE("hw-exp2-precise", "precise::exp2(x * 1.442695040888963f)", "fa_exp = x < -70 ? 0 : precise::exp2(x log2 e) (bits differ)"),
+        EXP_FREE("exp-free", "1.0f + x",
+                "fa_exp = x < -70 ? 0 : 1 + x: no exp at all (a timing floor for any exp; wrong values, no data-dependent branch in the kernel)");
+
+        final String label, body, what;
+
+        Arm(String label, String body, String what) {
+            this.label = label;
+            this.body = body;
+            this.what = what;
+        }
+
+        boolean software() { return body == null; }
+    }
+
+    record Pipes(GpuComputePipeline stream, GpuComputePipeline reduce) {}
+
+    static String text(GpuComputePipeline p) {
+        var ex = p.descriptor().kernel().executable(Backend.METAL);
+        if (ex.format() != KernelBundle.Format.MSL_SOURCE) throw new IllegalStateException("not MSL source: " + p.descriptor().entryPoint());
+        return new String(ex.bytes(), StandardCharsets.UTF_8);
+    }
+
+    /** The shipped text with fa_exp's body replaced by the arm's (software arms: unchanged). */
+    static String variant(String shipped, Arm arm) {
+        int at = shipped.indexOf(FA_EXP);
+        if (at < 0 || shipped.indexOf(FA_EXP, at + 1) >= 0) throw new IllegalStateException("fa_exp's definition does not occur exactly once");
+        if (arm.software()) return shipped;
+        return shipped.substring(0, at) + "static inline float fa_exp(float x) { return x < -70.0f ? 0.0f : " + arm.body + "; }"
+                + shipped.substring(at + FA_EXP.length());
+    }
+
+    /** The arm's pipeline for a shipped one: the same descriptor (entry, bindings, group size, features), the arm's text. */
+    GpuComputePipeline compile(GpuComputePipeline shipped, Arm arm, List<GpuComputePipeline> owned) {
+        var d = shipped.descriptor();
+        var ex = new EnumMap<Backend, KernelBundle.Executable>(Backend.class);
+        ex.put(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, variant(text(shipped), arm).getBytes(StandardCharsets.UTF_8)));
+        var bundle = new KernelBundle("phase3.c24exp." + arm.label + "." + d.entryPoint(), "test", ex);
+        var p = device.pipeline(new PipelineDescriptor(bundle, d.entryPoint(), d.layout(), d.localSize(), d.specialization(),
+                d.requiredDataTypes(), d.requiredFeatures(), d.replayBounds()));
+        owned.add(p);
+        return p;
+    }
+
+    Map<Arm, Pipes> pipes(DecodeAttention a, int nsg, int rowsPerGroup, List<Arm> arms, List<GpuComputePipeline> owned) {
+        var stream = a.metalStream(D, nsg, rowsPerGroup);
+        var reduce = a.metalReduce(D);
+        var out = new EnumMap<Arm, Pipes>(Arm.class);
+        for (Arm arm : arms)
+            out.put(arm, arm == Arm.SOFTWARE ? new Pipes(stream, reduce) : new Pipes(compile(stream, arm, owned), compile(reduce, arm, owned)));
+        return out;
+    }
+
+    // --- the data ----------------------------------------------------------------------------------------------------
+
+    /** A cache holding one sequence of {@code keys} tokens; K and V kept as arrays only for the twin. */
+    record Copy(PagedKvCache cache, PagedKvCache.Sequence sequence, short[][][] k, short[][][] v) implements AutoCloseable {
+        DecodeAttention.KeyValues of(int kvHead) {
+            return new DecodeAttention.KeyValues() {
+                @Override public short key(int position, int dim) { return k[kvHead][position][dim]; }
+                @Override public short value(int position, int dim) { return v[kvHead][position][dim]; }
+            };
+        }
+        @Override public void close() { sequence.close(); cache.close(); }
+    }
+
+    /** DecodeAttentionConformance's data: K and V uniform in [-1, 1), every 37th key (j % 37 == 5) scaled by 6. */
+    Copy fill(int keys, SplittableRandom r, boolean keep) {
+        var cache = PagedKvCache.create(device, new PagedKvCache.Config(1, KV_HEADS, D, PAGE, Math.ceilDiv(keys, PAGE) + 2));
+        short[][][] k = keep ? new short[KV_HEADS][keys][D] : null, v = keep ? new short[KV_HEADS][keys][D] : null;
+        var kb = ByteBuffer.allocate(2 * KV_HEADS * keys * D).order(ByteOrder.LITTLE_ENDIAN);
+        var vb = ByteBuffer.allocate(2 * KV_HEADS * keys * D).order(ByteOrder.LITTLE_ENDIAN);
+        for (int h = 0; h < KV_HEADS; h++)
+            for (int j = 0; j < keys; j++) {
+                float scale = j % 37 == 5 ? 6f : 1f;
+                for (int i = 0; i < D; i++) {
+                    short ks = Float.floatToFloat16((float) (r.nextDouble() * 2 - 1) * scale), vs = Float.floatToFloat16((float) (r.nextDouble() * 2 - 1));
+                    kb.putShort(ks);
+                    vb.putShort(vs);
+                    if (keep) { k[h][j][i] = ks; v[h][j][i] = vs; }
+                }
+            }
+        var sequence = cache.newSequence();
+        try (var gk = buffer(kb.capacity()); var gv = buffer(vb.capacity()); var e = device.encoder()) {
+            e.upload(gk, kb.array()).upload(gv, vb.array());
+            cache.reserve(e, sequence, keys);
+            cache.write(e, 0, sequence, 0, gk, gv, keys, keys * D, D);
+            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+        }
+        return new Copy(cache, sequence, k, v);
+    }
+
+    /** {@code rows} query rows per head, [heads][rows][D], uniform in [-1, 1). */
+    static short[][][] query(int rows, SplittableRandom r) {
+        short[][][] q = new short[HEADS][rows][D];
+        for (short[][] h : q) for (short[] row : h) for (int i = 0; i < D; i++) row[i] = Float.floatToFloat16((float) (r.nextDouble() * 2 - 1));
+        return q;
+    }
+
+    static byte[] halfBytes(short[][][] q) {
+        var b = ByteBuffer.allocate(2 * HEADS * q[0].length * D).order(ByteOrder.LITTLE_ENDIAN);
+        for (short[][] h : q) for (short[] row : h) for (short x : row) b.putShort(x);
+        return b.array();
+    }
+
+    /**
+     * The case of one depth and row count (a pass of {@code rows} rows ending at {@code keys} keys, as the engine's plan
+     * records it: one dispatch of one group of {@code rows} rows): the copies, Q, O, the partials and the parameter blocks.
+     */
+    final class Depth implements AutoCloseable {
+        final int keys, rows, nsg;
+        final List<Copy> copies = new ArrayList<>();
+        final short[][][] q;
+        final GpuBuffer gq, go, partials;
+        final byte[] streamParams, reduceParams;
+
+        Depth(DecodeAttention a, int keys, int rows, SplittableRandom r, boolean keepFirst) {
+            this.keys = keys;
+            this.rows = rows;
+            var plan = DecodeAttention.plan(keys, rows, 0, DecodeAttention.rowsPerGroup(D, keys, rows));
+            if (plan.size() != 1 || plan.getFirst().rowsPerGroup() != rows || plan.getFirst().groups() != 1)
+                throw new IllegalStateException("one dispatch of one group of " + rows + " rows expected: " + plan);
+            this.nsg = plan.getFirst().nsg();
+            long kvBytes = 2L * KV_HEADS * keys * D * 2;
+            int n = (int) Math.max(2, Math.ceilDiv(COLD_BYTES, kvBytes));
+            for (int c = 0; c < n; c++) copies.add(fill(keys, r.split(), keepFirst && c == 0));
+            this.q = query(rows, r.split());
+            this.gq = buffer(2L * HEADS * rows * D);
+            this.go = buffer(2L * HEADS * rows * D);
+            this.partials = buffer(a.partialsBytes(HEADS, rows, D));
+            try (var e = device.encoder()) {
+                e.upload(gq, halfBytes(q));
+                try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+            }
+            this.streamParams = params("attn_decode_metal_" + D + "_1_1", keys, rows);
+            this.reduceParams = params("attn_decode_metal_reduce_" + D, keys, rows);
+        }
+
+        String name() { return keys + " keys, " + rows + (rows == 1 ? " row" : " rows"); }
+
+        long kvBytes() { return 2L * KV_HEADS * keys * D * 2; }
+
+        /** The stream kernel and the reduce over copy c, as DecodeAttention.encode records a single-row pass. */
+        void call(GpuCommandEncoder e, Pipes p, Copy c) {
+            try (var table = c.cache().table(c.sequence())) {
+                e.dispatch(p.stream(), Map.of(0, gq, 1, c.cache().keys(0), 2, c.cache().values(0), 3, partials, 4, table), streamParams,
+                        new Dimensions(1, HEADS, DecodeAttention.GROUPS), "attention.decode.v2");
+            }
+            e.dispatch(p.reduce(), Map.of(0, partials, 1, go), reduceParams, new Dimensions(HEADS, rows, 1), "attention.combine.v2");
+        }
+
+        @Override public void close() {
+            copies.forEach(Copy::close);
+            gq.close();
+            go.close();
+            partials.close();
+        }
+    }
+
+    static byte[] params(String kernel, int keys, int rows) {
+        return ParameterLayout.of(DecodeAttention.METAL_KERNELS, kernel).block().u32("heads", HEADS).u32("kvHeads", KV_HEADS).u32("queries", rows)
+                .u32("keys", keys).f32("scale", SCALE).u32("pageSize", PAGE).u32("window", 0).u32("rowFirst", 0).bytes();
+    }
+
+    /** O after {@code body}, the output filled with a pattern no kernel writes first. */
+    short[] run(Consumer<GpuCommandEncoder> body, GpuBuffer o) {
+        try (var e = device.encoder()) {
+            e.fill(o, UNWRITTEN);
+            body.accept(e);
+            var r = e.download(o);
+            try (var s = device.queue().submit(e)) { assertTrue(s.await(WAIT)); }
+            short[] out = new short[(int) (o.descriptor().bytes() / 2)];
+            ByteBuffer.wrap(r.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(out);
+            return out;
+        }
+    }
+
+    /** FP16 bits as an ordered integer (sign-magnitude to two's complement), for ulp distances. */
+    static int ordered(short h) { int m = h & 0x7FFF; return (h & 0x8000) != 0 ? -m : m; }
+
+    record Diff(int count, int maxUlp, String first) {}
+
+    /** O as [heads][rows][D] FP16. */
+    static Diff diff(short[] want, short[] got, int rows) {
+        int count = 0, max = 0;
+        String first = "-";
+        for (int i = 0; i < want.length; i++) {
+            if (want[i] == got[i]) continue;
+            max = Math.max(max, Math.abs(ordered(want[i]) - ordered(got[i])));
+            if (count++ == 0) first = String.format(Locale.ROOT, "head %d row %d dim %d: %04x (%s) vs %04x (%s)", i / (rows * D), i / D % rows, i % D, want[i] & 0xFFFF,
+                    Float.float16ToFloat(want[i]), got[i] & 0xFFFF, Float.float16ToFloat(got[i]));
+        }
+        return new Diff(count, max, first);
+    }
+
+    /**
+     * Every arm's output against encode's, on copy 0. Software arms must match bit for bit (failures listed); the hardware
+     * arms' differences are reported. With {@code twin}, encode against the CPU twin too (copy 0 keeps its K and V).
+     */
+    void checkBits(DecodeAttention a, Depth dp, Map<Arm, Pipes> pipes, boolean twin, StringBuilder report, List<String> failures) {
+        var c0 = dp.copies.getFirst();
+        int rows = dp.rows;
+        short[] viaEncode = run(e -> a.encode(e, dp.gq, c0.cache(), 0, c0.sequence(), dp.go, HEADS, rows, 0, SCALE, dp.partials), dp.go);
+        if (twin) {
+            short[] want = new short[HEADS * rows * D];
+            IntStream.range(0, HEADS * rows).parallel().forEach(hr -> {
+                int h = hr / rows, row = hr % rows, n = dp.keys - rows + 1 + row;
+                float[] o = DecodeAttention.reference(dp.q[h][row], c0.of(h / (HEADS / KV_HEADS)), n, 0, SCALE);
+                for (int i = 0; i < D; i++) want[hr * D + i] = Float.floatToFloat16(o[i]);
+            });
+            var d = diff(want, viaEncode, rows);
+            report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | encode vs the CPU twin | %d of %d differ (max %d ulp)%s%n", dp.name(),
+                    d.count(), want.length, d.maxUlp(), d.count() > 0 ? " [" + d.first() + "]" : ""));
+            if (d.count() != 0) failures.add(dp.name() + ": encode differs from the twin: " + d.first());
+        }
+        for (var en : pipes.entrySet()) {
+            Arm arm = en.getKey();
+            short[] got = run(e -> dp.call(e, en.getValue(), c0), dp.go);
+            var d = diff(viaEncode, got, rows);
+            report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | %-19s vs encode | %d of %d FP16 outputs differ (max %d ulp)%s%n", dp.name(),
+                    arm.label, d.count(), got.length, d.maxUlp(), d.count() > 0 ? " [" + d.first() + "]" : ""));
+            if (arm.software() && d.count() != 0) failures.add(dp.name() + ": " + arm.label + " differs from encode: " + d.first());
+            if (!arm.software() && d.count() == 0) report.append("  (note: this arm gave encode's bits on this data)\n");
+        }
+    }
+
+    /**
+     * C2.4's exp evaluations per layer for a pass of {@code rows} rows ending at {@code keys} keys (every row's chunks;
+     * rows of one group attend the same chunks), in SIMD-group-wide evaluations, lane evaluations and distinct values.
+     * Per row and chunk: ms and p, both by all 32 lanes (ms is the same on every lane); level 1: NSG - 1 merges per
+     * workgroup, 2 exps each; level 2 (the reduce): one exp per SIMD group, 32 SIMD groups per row.
+     */
+    static long[] expCount(int keys, int rows, int nsg) {
+        long chunks = Math.ceilDiv(keys, DecodeAttention.CHUNK);
+        long merges = (long) (nsg - 1) * DecodeAttention.GROUPS;
+        long simd = (long) HEADS * rows * (2 * chunks + 2 * merges + DecodeAttention.GROUPS);
+        long distinct = (long) HEADS * rows * (chunks * (DecodeAttention.CHUNK + 1) + 2 * merges + DecodeAttention.GROUPS);
+        return new long[] {simd, simd * 32, distinct};
+    }
+
+    // --- check (no timing) -------------------------------------------------------------------------------------------
+
+    @Test void check() {
+        var report = new StringBuilder("C24-EXP-CHECK case | arm | result\n");
+        var failures = new ArrayList<String>();
+        var owned = new ArrayList<GpuComputePipeline>();
+        var r = new SplittableRandom(2414);
+        try (var a = DecodeAttention.create(device)) {
+            Assumptions.assumeTrue(a.kernels() == DecodeAttention.Kernels.METAL, "the Metal kernels");
+            for (int keys : keys()) {
+                for (int rows : rows()) {
+                    try (var dp = new Depth(a, keys, rows, r.split(), true)) {
+                        var pipes = pipes(a, dp.nsg, rows, List.of(Arm.values()), owned);
+                        report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | NSG %d, %d KV copies (%.1f MiB) | stream %s, local %s%n", dp.name(), dp.nsg,
+                                dp.copies.size(), dp.copies.size() * dp.kvBytes() / 1048576.0, pipes.get(Arm.SOFTWARE).stream().descriptor().entryPoint(),
+                                pipes.get(Arm.SOFTWARE).stream().descriptor().localSize()));
+                        for (var en : pipes.entrySet()) {
+                            var l = en.getValue().stream().limits();
+                            report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | %-19s pipeline | stream: %d threads, width %d, group memory %d%n",
+                                    dp.name(), en.getKey().label, l.maxThreads(), l.executionWidth(), l.groupSharedBytes()));
+                        }
+                        checkBits(a, dp, pipes, true, report, failures);
+                    }
+                }
+            }
+        } finally {
+            owned.forEach(GpuComputePipeline::close);
+        }
+        report.append(failures.isEmpty() ? "C24-EXP-CHECK verdict: PASS (software arms bit-identical to encode; encode equals the twin)\n"
+                : "C24-EXP-CHECK verdict: FAIL\n" + String.join("\n", failures) + "\n");
+        publish(report.toString(), "c24-exp-check.txt");
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    // --- speed (timing window) ---------------------------------------------------------------------------------------
+
+    record Cell(double gpuUs, double wallUs, int encoders) {}
+
+    /** Encoders of {@code CALLS_PER_ENCODER} calls, recorded first, submitted back to back: GPU and wall microseconds per call. */
+    Cell cell(Consumer<GpuCommandEncoder> call, double estimateUs, double seconds) {
+        int encoders = (int) Math.max(4, Math.ceil(seconds * 1e6 / (Math.max(1, estimateUs) * CALLS_PER_ENCODER)));
+        var recorded = new ArrayList<GpuCommandEncoder>(encoders);
+        for (int i = 0; i < encoders; i++) {
+            var e = device.encoder();
+            for (int c = 0; c < CALLS_PER_ENCODER; c++) call.accept(e);
+            recorded.add(e);
+        }
+        var subs = new ArrayList<GpuSubmission>(encoders);
+        long t = System.nanoTime();
+        for (var e : recorded) subs.add(device.queue().submit(e));
+        for (var s : subs) assertTrue(s.await(WAIT));
+        double calls = (double) encoders * CALLS_PER_ENCODER;
+        double wall = (System.nanoTime() - t) / 1e3 / calls;
+        double g = 0;
+        boolean all = true;
+        for (var s : subs) {
+            var d = s.gpuTime();
+            if (d.isPresent()) g += d.get().toNanos() / 1e3;
+            else all = false;
+        }
+        subs.forEach(GpuSubmission::close);
+        recorded.forEach(GpuCommandEncoder::close);
+        return new Cell(all ? g / calls : Double.NaN, wall, encoders);
+    }
+
+    /**
+     * One round with the arms interleaved encoder by encoder: encoders of {@code CALLS_PER_ENCODER} calls of one arm each,
+     * in the order {@code order}, repeated until each arm has about {@code seconds} of GPU work; one copy rotation shared
+     * by all arms (the KV stays cold); recorded first, then submitted back to back. Per arm: GPU microseconds per call (the
+     * arm's command-buffer GPU times summed, over its calls) and the median encoder's GPU microseconds per call.
+     */
+    Map<Arm, double[]> interleavedRound(Depth dp, Map<Arm, Pipes> pipes, List<Arm> order, double estimateUs, double seconds) {
+        int perArm = (int) Math.max(4, Math.ceil(seconds * 1e6 / (Math.max(1, estimateUs) * CALLS_PER_ENCODER)));
+        int[] next = {0};
+        var recorded = new ArrayList<GpuCommandEncoder>(perArm * order.size());
+        var owner = new ArrayList<Arm>(perArm * order.size());
+        for (int i = 0; i < perArm; i++)
+            for (Arm arm : order) {
+                var e = device.encoder();
+                for (int c = 0; c < CALLS_PER_ENCODER; c++) {
+                    dp.call(e, pipes.get(arm), dp.copies.get(next[0]));
+                    next[0] = (next[0] + 1) % dp.copies.size();
+                }
+                recorded.add(e);
+                owner.add(arm);
+            }
+        var subs = new ArrayList<GpuSubmission>(recorded.size());
+        for (var e : recorded) subs.add(device.queue().submit(e));
+        for (var sub : subs) assertTrue(sub.await(WAIT));
+        var times = new EnumMap<Arm, List<Double>>(Arm.class);
+        for (Arm arm : order) times.put(arm, new ArrayList<>());
+        for (int i = 0; i < subs.size(); i++) {
+            var d = subs.get(i).gpuTime();
+            times.get(owner.get(i)).add(d.isPresent() ? d.get().toNanos() / 1e3 / CALLS_PER_ENCODER : Double.NaN);
+        }
+        subs.forEach(GpuSubmission::close);
+        recorded.forEach(GpuCommandEncoder::close);
+        var out = new EnumMap<Arm, double[]>(Arm.class);
+        for (var en : times.entrySet()) {
+            var v = en.getValue();
+            out.put(en.getKey(), new double[] {v.stream().mapToDouble(Double::doubleValue).average().orElse(Double.NaN), summary(v)[0], v.size()});
+        }
+        return out;
+    }
+
+    /** A call cycling through the depth's copies. */
+    static Consumer<GpuCommandEncoder> cycling(Depth dp, Pipes p) {
+        int[] next = {0};
+        return e -> {
+            dp.call(e, p, dp.copies.get(next[0]));
+            next[0] = (next[0] + 1) % dp.copies.size();
+        };
+    }
+
+    static double quantile(double[] sorted, double f) {
+        double at = f * (sorted.length - 1);
+        int lo = (int) Math.floor(at), hi = (int) Math.ceil(at);
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * (at - lo);
+    }
+
+    /** median, min, max, q1, q3 */
+    static double[] summary(List<Double> v) {
+        double[] s = v.stream().mapToDouble(Double::doubleValue).sorted().toArray();
+        return new double[] {quantile(s, 0.5), s[0], s[s.length - 1], quantile(s, 0.25), quantile(s, 0.75)};
+    }
+
+    static String num(double v) { return Double.isNaN(v) ? "null" : String.format(Locale.ROOT, "%.4f", v); }
+
+    @Test void speed() {
+        String tag = System.getProperty("phase3.c24Exp.tag", "run");
+        int rounds = Integer.getInteger("phase3.c24Exp.rounds", 15);
+        double seconds = Double.parseDouble(System.getProperty("phase3.c24Exp.seconds", "0.4"));
+        boolean byEncoder = !"cells".equals(System.getProperty("phase3.c24Exp.mode", "encoders"));
+        var arms = List.of(Arm.values());
+        var text = new StringBuilder("C24-EXP " + tag + ": GPU (command-buffer) microseconds per call (stream + reduce: one layer's C2.4), "
+                + rounds + " rounds, " + (byEncoder ? "arms interleaved encoder by encoder within each round (" + seconds + " s of GPU work per arm per round)"
+                : "one cell per arm per round (" + seconds + " s each), arms in forward order in even rounds and reversed in odd")
+                + ", " + CALLS_PER_ENCODER + " calls per encoder; second column: " + (byEncoder ? "the median encoder's GPU us per call" : "wall us per call") + "\n");
+        var json = new StringBuilder();
+        var failures = new ArrayList<String>();
+        var owned = new ArrayList<GpuComputePipeline>();
+        var r = new SplittableRandom(2414);
+        boolean firstCell = true;
+        try (var a = DecodeAttention.create(device)) {
+            Assumptions.assumeTrue(a.kernels() == DecodeAttention.Kernels.METAL, "the Metal kernels");
+            cases:
+            for (int keys : keys()) {
+                for (int rows : rows()) {
+                    try (var dp = new Depth(a, keys, rows, r.split(), false)) {
+                        var pipes = pipes(a, dp.nsg, rows, arms, owned);
+                        var checks = new StringBuilder();
+                        checkBits(a, dp, pipes, false, checks, failures);
+                        text.append(checks);
+                        if (!failures.isEmpty()) break cases;
+                        String id = String.format(Locale.ROOT, "%5d keys %d row%s", keys, rows, rows == 1 ? " " : "s");
+                        long[] ec = expCount(keys, rows, dp.nsg);
+                        text.append(String.format(Locale.ROOT, "C24-EXP %s %s: NSG %d, %d row(s) per group, %d KV copies (%.1f MiB cycled); exp per layer: %d SIMD-group-wide "
+                                        + "evaluations (%d lane evaluations, %d distinct values); per token (x%d): %d (%d, %d)%n", tag, id, dp.nsg, rows,
+                                dp.copies.size(), dp.copies.size() * dp.kvBytes() / 1048576.0, ec[0], ec[1], ec[2], LAYERS, ec[0] * LAYERS, ec[1] * LAYERS,
+                                ec[2] * LAYERS));
+                        json.append(String.format(Locale.ROOT, "{\"tag\":\"%s\",\"header\":true,\"keys\":%d,\"rows\":%d,\"nsg\":%d,\"copies\":%d,\"kv_bytes\":%d,"
+                                        + "\"exp_simd_per_layer\":%d,\"exp_lanes_per_layer\":%d,\"exp_distinct_per_layer\":%d,\"rounds\":%d,\"seconds\":%s}%n",
+                                tag, keys, rows, dp.nsg, dp.copies.size(), dp.kvBytes(), ec[0], ec[1], ec[2], rounds, seconds));
+                        // every pipeline run before any timing; a size estimate per arm
+                        var estimate = new EnumMap<Arm, Double>(Arm.class);
+                        for (Arm arm : arms) estimate.put(arm, cell(cycling(dp, pipes.get(arm)), 50.0 * keys / 4352, 0.05).wallUs());
+                        if (firstCell) {   // the process's first timed cells, discarded
+                            for (Arm arm : arms) {
+                                var c = cell(cycling(dp, pipes.get(arm)), estimate.get(arm), seconds);
+                                text.append(String.format(Locale.ROOT, "(discarded) %s | %-19s | gpu %8.3f | wall %8.3f | %d encoders%n", id, arm.label,
+                                        c.gpuUs(), c.wallUs(), c.encoders()));
+                            }
+                            firstCell = false;
+                        }
+                        var gpu = new EnumMap<Arm, List<Double>>(Arm.class);
+                        var wall = new EnumMap<Arm, List<Double>>(Arm.class);
+                        for (Arm arm : arms) { gpu.put(arm, new ArrayList<>()); wall.put(arm, new ArrayList<>()); }
+                        for (int round = 0; round < rounds; round++) {
+                            var order = new ArrayList<>(arms);
+                            if (round % 2 == 1) java.util.Collections.reverse(order);
+                            if (byEncoder) {
+                                var res = interleavedRound(dp, pipes, order, estimate.get(Arm.SOFTWARE), seconds);
+                                for (Arm arm : order) {
+                                    double[] v = res.get(arm);
+                                    gpu.get(arm).add(v[0]);
+                                    wall.get(arm).add(v[1]);
+                                    json.append(String.format(Locale.ROOT, "{\"tag\":\"%s\",\"mode\":\"encoders\",\"keys\":%d,\"rows\":%d,\"round\":%d,\"arm\":\"%s\","
+                                                    + "\"gpu_us\":%s,\"gpu_median_encoder_us\":%s,\"encoders\":%d}%n",
+                                            tag, keys, rows, round, arm.label, num(v[0]), num(v[1]), (int) v[2]));
+                                }
+                            } else {
+                                for (Arm arm : order) {
+                                    var c = cell(cycling(dp, pipes.get(arm)), estimate.get(arm), seconds);
+                                    gpu.get(arm).add(c.gpuUs());
+                                    wall.get(arm).add(c.wallUs());
+                                    json.append(String.format(Locale.ROOT, "{\"tag\":\"%s\",\"mode\":\"cells\",\"keys\":%d,\"rows\":%d,\"round\":%d,\"arm\":\"%s\",\"gpu_us\":%s,\"wall_us\":%s,\"encoders\":%d}%n",
+                                            tag, keys, rows, round, arm.label, num(c.gpuUs()), num(c.wallUs()), c.encoders()));
+                                }
+                            }
+                        }
+                        text.append(String.format(Locale.ROOT, "C24-EXP %s %s | arm | GPU us per call: median [min, max] (IQR) | %s: median [min, max] | n%n", tag, id,
+                                byEncoder ? "median-encoder GPU us per call" : "wall us per call"));
+                        for (Arm arm : arms) {
+                            double[] g = summary(gpu.get(arm)), w = summary(wall.get(arm));
+                            text.append(String.format(Locale.ROOT, "C24-EXP %s %s | %-19s | %8.3f [%8.3f, %8.3f] (%8.3f-%8.3f) | %8.3f [%8.3f, %8.3f] | %d | KV %.1f GB/s%n",
+                                    tag, id, arm.label, g[0], g[1], g[2], g[3], g[4], w[0], w[1], w[2], gpu.get(arm).size(), dp.kvBytes() / g[0] / 1e3));
+                        }
+                        text.append(String.format(Locale.ROOT, "C24-EXP %s %s | software minus arm, paired per round | GPU us per call: median [min, max] (IQR) "
+                                + "| ms per token (x%d): median [min, max] | %% of software | n%n", tag, id, LAYERS));
+                        for (Arm arm : arms) {
+                            if (arm == Arm.SOFTWARE) continue;
+                            var d = new ArrayList<Double>();
+                            for (int i = 0; i < rounds; i++) d.add(gpu.get(Arm.SOFTWARE).get(i) - gpu.get(arm).get(i));
+                            double[] s = summary(d);
+                            double sw = summary(gpu.get(Arm.SOFTWARE))[0];
+                            text.append(String.format(Locale.ROOT, "C24-EXP %s %s | software - %-19s | %+7.3f [%+7.3f, %+7.3f] (%+7.3f..%+7.3f) | %+7.4f [%+7.4f, %+7.4f] | %+5.2f%% | %d%n",
+                                    tag, id, arm.label, s[0], s[1], s[2], s[3], s[4], s[0] * LAYERS / 1e3, s[1] * LAYERS / 1e3, s[2] * LAYERS / 1e3,
+                                    100 * s[0] / sw, d.size()));
+                            if (byEncoder) {
+                                var dm = new ArrayList<Double>();
+                                for (int i = 0; i < rounds; i++) dm.add(wall.get(Arm.SOFTWARE).get(i) - wall.get(arm).get(i));
+                                double[] sm = summary(dm);
+                                text.append(String.format(Locale.ROOT, "C24-EXP %s %s | software - %-19s | (median-encoder measure) %+7.3f [%+7.3f, %+7.3f] (%+7.3f..%+7.3f) | %+7.4f ms per token%n",
+                                        tag, id, arm.label, sm[0], sm[1], sm[2], sm[3], sm[4], sm[0] * LAYERS / 1e3));
+                            }
+                            json.append(String.format(Locale.ROOT, "{\"tag\":\"%s\",\"keys\":%d,\"rows\":%d,\"diff\":\"software-%s\",\"median_us\":%s,\"min_us\":%s,\"max_us\":%s,"
+                                            + "\"q1_us\":%s,\"q3_us\":%s,\"median_ms_per_token\":%s,\"n\":%d}%n", tag, keys, rows, arm.label, num(s[0]), num(s[1]), num(s[2]),
+                                    num(s[3]), num(s[4]), num(s[0] * LAYERS / 1e3), d.size()));
+                        }
+                    }
+                }
+            }
+        } finally {
+            owned.forEach(GpuComputePipeline::close);
+        }
+        text.append("C24-EXP arms:\n");
+        for (Arm arm : Arm.values()) text.append("  ").append(arm.label).append(": ").append(arm.what).append('\n');
+        text.append("C24-EXP cases: 1 row is decode (one row per group, the engine's plan); 2 rows is a two-row pass with two rows per group "
+                + "(attn_decode_metal_*_2: each K/V load serves both rows, so a group's exp work per byte doubles), a proxy for a group serving "
+                + "several query heads; its ms per token are x32 layers per pass of 2 rows\n");
+        if (!failures.isEmpty()) text.append("C24-EXP NOT TIMED: ").append(String.join("; ", failures)).append('\n');
+        publish(text.toString(), "c24-exp-" + tag + ".txt");
+        publishQuiet(json.toString(), "c24-exp-" + tag + ".jsonl");
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
+    }
+
+    // --- divergence (no timing) --------------------------------------------------------------------------------------
+
+    /** The hand Metal probe: the shipped fa_exp (its text from the shipped kernel) and Metal's own exp2 and exp. */
+    static String handSource(String shipped) {
+        int from = shipped.indexOf("// the kit's software exp");
+        int at = shipped.indexOf(FA_EXP);
+        if (from < 0 || at < from) throw new IllegalStateException("fa_repro_exp / fa_exp not found in the shipped kernel");
+        String fns = shipped.substring(from, shipped.indexOf('\n', at) + 1);
+        return "#include <metal_stdlib>\nusing namespace metal;\n\n" + fns + """
+
+                struct ExpProbeParams { uint fn; uint base; uint stride; uint count; uint gridX; };
+
+                kernel void c24_exp_probe(device uint * out [[buffer(0)]], constant ExpProbeParams & p [[buffer(1)]],
+                        uint3 group [[threadgroup_position_in_grid]], uint3 local [[thread_position_in_threadgroup]]) {
+                    const uint i = (group.y * p.gridX + group.x) * 64 + local.x;
+                    if (i >= p.count) return;
+                    const float x = as_type<float>(p.base + i * p.stride);
+                    float y;
+                    switch (p.fn) {
+                        case 0: y = fa_exp(x); break;
+                        case 1: y = fast::exp2(x * 1.442695040888963f); break;
+                        case 2: y = precise::exp2(x * 1.442695040888963f); break;
+                        case 3: y = fast::exp(x); break;
+                        case 4: y = precise::exp(x); break;
+                        default: y = as_type<float>(0x7FC00000u); break;
+                    }
+                    out[i] = as_type<uint>(y);
+                }
+                """;
+    }
+
+    static byte[] testKernel(String name) {
+        try (InputStream in = C24ExpProbe.class.getResourceAsStream("testkernels/" + name)) {
+            if (in == null) throw new IllegalStateException("test kernel missing: " + name + " (tools/build_gpu_shaders.py)");
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static PipelineDescriptor probeDescriptor(KernelBundle bundle, String entry) {
+        var layout = new BindingLayout(List.of(new BindingLayout.BufferBinding(0, Access.WRITE, 4)), 20);
+        return new PipelineDescriptor(bundle, entry, layout, new Dimensions(64, 1, 1), Map.of(), Set.of(GpuCapabilities.FP32, GpuCapabilities.INT32), Set.of());
+    }
+
+    /** One evaluated function: a device, its pipeline and the probe's function number. */
+    record Source(String name, GpuDevice device, GpuComputePipeline pipeline, int fn, GpuBuffer out) {}
+
+    /** ulp distance accumulators: inputs, differing, max ulp, a histogram (1, 2, 3-4, 5-8, 9-16, >16) and the worst input. */
+    static final class Stat {
+        long n, differ;
+        long max;
+        int worstX, worstA, worstB;
+        final long[] hist = new long[6];
+
+        void add(int x, int a, int b) {
+            n++;
+            if (a == b) return;
+            differ++;
+            long d = Math.abs((long) ordered32(a) - ordered32(b));
+            hist[d <= 1 ? 0 : d <= 2 ? 1 : d <= 4 ? 2 : d <= 8 ? 3 : d <= 16 ? 4 : 5]++;
+            if (d > max) { max = d; worstX = x; worstA = a; worstB = b; }
+        }
+
+        synchronized void merge(Stat o) {
+            n += o.n;
+            differ += o.differ;
+            for (int i = 0; i < hist.length; i++) hist[i] += o.hist[i];
+            if (o.max > max) { max = o.max; worstX = o.worstX; worstA = o.worstA; worstB = o.worstB; }
+        }
+    }
+
+    static int ordered32(int bits) { return bits < 0 ? Integer.MIN_VALUE - bits : bits; }
+
+    @Test void divergence() {
+        long stride = Long.getLong("phase3.c24Exp.stride", 1);
+        long firstBits = 0x80000000L, lastBits = Float.floatToRawIntBits(-70f) & 0xFFFFFFFFL;   // -0 .. -70 (and +0 below)
+        long total = (lastBits - firstBits) / stride + 1;
+        int chunk = 1 << 23;
+        var report = new StringBuilder(String.format(Locale.ROOT, "C24-EXP-DIVERGENCE inputs: every %sFP32 value in [-70, -0] (bits 0x%08x .. 0x%08x), "
+                + "%d inputs, and +0%n", stride == 1 ? "" : stride + "th ", firstBits, lastBits, total));
+        GpuDevice vk = null;
+        var owned = new ArrayList<GpuComputePipeline>();
+        var buffers = new ArrayList<GpuBuffer>();
+        try (var a = DecodeAttention.create(device)) {
+            String loader = System.getProperty("dynamisgpu.vk.loader", "");
+            if (!loader.isEmpty()) {
+                var adapters = new org.dynamisengine.gpu.vulkan.compute.VulkanProvider().adapters();
+                if (!adapters.isEmpty()) vk = adapters.getFirst().open();
+            }
+            report.append("C24-EXP-DIVERGENCE metal: ").append(device.adapter().name()).append(" | ").append(device.capabilities().shaderFeatures()).append('\n');
+            report.append("C24-EXP-DIVERGENCE vulkan: ").append(vk == null ? "not run (no -Ddynamisgpu.vk.loader or no adapter)"
+                    : vk.adapter().name() + " | " + vk.capabilities().shaderFeatures()).append('\n');
+            // the Metal hand probe, built from the shipped stream kernel's own fa_exp
+            String shipped = text(a.metalStream(D, 4, 1));
+            var hand = new EnumMap<Backend, KernelBundle.Executable>(Backend.class);
+            hand.put(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, handSource(shipped).getBytes(StandardCharsets.UTF_8)));
+            var handPipe = device.pipeline(probeDescriptor(new KernelBundle("phase3.c24exp.hand", "test", hand), "c24_exp_probe"));
+            owned.add(handPipe);
+            var slang = new EnumMap<Backend, KernelBundle.Executable>(Backend.class);
+            slang.put(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, testKernel("exp_probe.metal")));
+            slang.put(Backend.VULKAN, new KernelBundle.Executable(KernelBundle.Format.SPIRV, testKernel("exp_probe.spv")));
+            var slangBundle = new KernelBundle("phase3.c24exp.exp_probe", "test", slang);
+            var slangMetal = device.pipeline(probeDescriptor(slangBundle, "expProbe"));
+            owned.add(slangMetal);
+            var sources = new ArrayList<Source>();
+            String[] handNames = {"metal fa_exp (shipped)", "metal fast::exp2(x log2e)", "metal precise::exp2(x log2e)", "metal fast::exp", "metal precise::exp"};
+            for (int f = 0; f < handNames.length; f++) {
+                var b = Devices.buffer(device, chunk);
+                buffers.add(b);
+                sources.add(new Source(handNames[f], device, handPipe, f, b));
+            }
+            String[] slangNames = {"slang reproducibleExp", "slang exp2(x log2e)", "slang exp"};
+            for (int f = 0; f < slangNames.length; f++) {
+                var b = Devices.buffer(device, chunk);
+                buffers.add(b);
+                sources.add(new Source("metal " + slangNames[f], device, slangMetal, f, b));
+            }
+            if (vk != null) {
+                var slangVk = vk.pipeline(probeDescriptor(slangBundle, "expProbe"));
+                owned.add(slangVk);
+                for (int f = 0; f < slangNames.length; f++) {
+                    var b = Devices.buffer(vk, chunk);
+                    buffers.add(b);
+                    sources.add(new Source("vulkan " + slangNames[f], vk, slangVk, f, b));
+                }
+            }
+            // comparisons: every source and the CPU against the contract, then pairs across backends
+            String contract = "contract (DecodeAttention.exp)", cpuExp2 = "cpu exp2(x log2e) (fdlibm pow in double, to float)",
+                    cpuExp = "cpu exp (fdlibm exp in double, to float)";
+            var pairs = new ArrayList<String[]>();
+            for (var s : sources) pairs.add(new String[] {s.name(), contract});
+            pairs.add(new String[] {cpuExp2, contract});
+            pairs.add(new String[] {cpuExp, contract});
+            pairs.add(new String[] {"metal fast::exp2(x log2e)", "metal precise::exp2(x log2e)"});
+            pairs.add(new String[] {"metal fast::exp2(x log2e)", cpuExp2});
+            pairs.add(new String[] {"metal precise::exp2(x log2e)", cpuExp2});
+            pairs.add(new String[] {"metal slang exp2(x log2e)", "metal precise::exp2(x log2e)"});
+            if (vk != null) {
+                pairs.add(new String[] {"metal fast::exp2(x log2e)", "vulkan slang exp2(x log2e)"});
+                pairs.add(new String[] {"metal precise::exp2(x log2e)", "vulkan slang exp2(x log2e)"});
+                pairs.add(new String[] {"vulkan slang exp2(x log2e)", cpuExp2});
+                pairs.add(new String[] {"metal fast::exp", "vulkan slang exp"});
+                pairs.add(new String[] {"metal precise::exp", "vulkan slang exp"});
+            }
+            var stats = new LinkedHashMap<String, Stat>();
+            for (var p : pairs) stats.put(p[0] + " | " + p[1], new Stat());
+            var ranges = new ArrayList<long[]>();   // {first bits, count}: the chunks of [-70, -0], then +0 alone
+            for (long done = 0; done < total; done += chunk) ranges.add(new long[] {firstBits + done * stride, Math.min(chunk, total - done)});
+            ranges.add(new long[] {0, 1});
+            long t0 = System.nanoTime();
+            for (long[] range : ranges) {
+                long base = range[0];
+                int count = (int) range[1];
+                var values = new LinkedHashMap<String, int[]>();
+                int[] xs = new int[count];
+                for (int i = 0; i < count; i++) xs[i] = (int) (base + i * stride);
+                int[] want = new int[count], e2 = new int[count], e1 = new int[count];
+                IntStream.range(0, count).parallel().forEach(i -> {
+                    float x = Float.intBitsToFloat(xs[i]);
+                    want[i] = Float.floatToRawIntBits(DecodeAttention.exp(x));
+                    e2[i] = Float.floatToRawIntBits((float) StrictMath.pow(2.0, x * 1.442695040888963f));
+                    e1[i] = Float.floatToRawIntBits((float) StrictMath.exp(x));
+                });
+                values.put(contract, want);
+                values.put(cpuExp2, e2);
+                values.put(cpuExp, e1);
+                for (var s : sources) {
+                    var grid = KernelDispatch.grid(s.device().capabilities(), (count + 63) / 64);
+                    byte[] prm = new KernelDispatch.Params(5).u32(s.fn()).u32(base).u32(stride).u32(count).u32(grid.x()).bytes();
+                    try (var enc = s.device().encoder()) {
+                        enc.dispatch(s.pipeline(), Map.of(0, s.out()), prm, grid);
+                        var read = enc.download(s.out());
+                        Devices.run(s.device(), enc);
+                        values.put(s.name(), Devices.ints(read, count));
+                    }
+                }
+                for (var p : pairs) {
+                    int[] va = values.get(p[0]), vb = values.get(p[1]);
+                    var st = stats.get(p[0] + " | " + p[1]);
+                    int blocks = 256, per = Math.ceilDiv(count, blocks);
+                    IntStream.range(0, blocks).parallel().forEach(blk -> {
+                        var local = new Stat();
+                        for (int i = blk * per, end = Math.min(count, i + per); i < end; i++) local.add(xs[i], va[i], vb[i]);
+                        st.merge(local);
+                    });
+                }
+            }
+            report.append(String.format(Locale.ROOT, "C24-EXP-DIVERGENCE swept in %.1f s%n", (System.nanoTime() - t0) / 1e9));
+            report.append("C24-EXP-DIVERGENCE a | b | inputs | differ | fraction | max ulp | ulp histogram (1, 2, 3-4, 5-8, 9-16, >16) | worst input\n");
+            for (var en : stats.entrySet()) {
+                var s = en.getValue();
+                report.append(String.format(Locale.ROOT, "C24-EXP-DIVERGENCE %s | %d | %d | %.6f | %d | %s | %s%n", en.getKey(), s.n, s.differ,
+                        (double) s.differ / s.n, s.max, Arrays.toString(s.hist), s.differ == 0 ? "-"
+                                : String.format(Locale.ROOT, "x = %s (0x%08x): %s vs %s", Float.intBitsToFloat(s.worstX), s.worstX,
+                                Float.intBitsToFloat(s.worstA), Float.intBitsToFloat(s.worstB))));
+            }
+            var shippedStat = stats.get("metal fa_exp (shipped) | " + contract);
+            boolean ok = shippedStat.differ == 0;
+            var slangSw = stats.get("metal slang reproducibleExp | " + contract);
+            ok &= slangSw.differ == 0;
+            if (vk != null) ok &= stats.get("vulkan slang reproducibleExp | " + contract).differ == 0;
+            report.append(ok ? "C24-EXP-DIVERGENCE verdict: the software exp equals the contract on every input and backend swept\n"
+                    : "C24-EXP-DIVERGENCE verdict: FAIL (a software exp differs from the contract)\n");
+            publish(report.toString(), "c24-exp-divergence.txt");
+            assertTrue(ok, "a software exp differs from the contract");
+        } finally {
+            owned.forEach(GpuComputePipeline::close);
+            buffers.forEach(GpuBuffer::close);
+            if (vk != null) vk.close();
+        }
+    }
+
+    // --- output ------------------------------------------------------------------------------------------------------
+
+    void publish(String text, String file) {
+        System.out.println(text);
+        publishQuiet(text, file);
+    }
+
+    void publishQuiet(String text, String file) {
+        String out = System.getProperty("phase3.c24Exp.out", "");
+        if (out.isEmpty()) return;
+        try {
+            Files.createDirectories(Path.of(out));
+            Files.writeString(Path.of(out, file), text);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}
