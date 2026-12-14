@@ -212,6 +212,36 @@ public final class DecodeAttention implements AutoCloseable {
         return encoder;
     }
 
+    /**
+     * Creates now every pipeline {@link #encode} can dispatch for passes of {@code queries} rows at head dimension
+     * {@code headDim}, at any key count, and records nothing (Phase 3, eager pipelines: an engine creates its decode
+     * pipelines when it loads, so no decode step compiles one, including the step whose key count first takes a new NSG
+     * class). That is the stream kernel of each NSG class ({@link #subStreams}: 1, 2 and 4) in each group size the plan can
+     * pick (one row; also two where {@code queries} is more than one), and the merge, for the implementation in use.
+     */
+    public void prepare(int headDim, int queries) {
+        if (closed) throw new IllegalStateException("closed");
+        if (!supported) throw new ComputeException(ComputeException.Code.UNSUPPORTED,
+                "C2.4 decode attention needs a fused fma and Metal, 32-wide subgroups or the portable kernels' features");
+        if (headDim != 64 && headDim != 128 && headDim != 256) throw new IllegalArgumentException("head dimension must be 64, 128 or 256: " + headDim);
+        if (queries < 1 || queries > 16) throw new IllegalArgumentException(queries + " rows");
+        for (int nsg = 1; nsg <= 4; nsg *= 2) {
+            switch (kernels) {
+                case METAL -> {
+                    metalStream(headDim, nsg, 1);
+                    if (queries > 1) metalStream(headDim, nsg, 2);
+                }
+                case SLANG -> slangStream(headDim, nsg);
+                case PORTABLE -> portableStream(headDim);
+            }
+        }
+        switch (kernels) {
+            case METAL -> metalReduce(headDim);
+            case SLANG -> slangMerge(headDim);
+            case PORTABLE -> portableMerge(headDim);
+        }
+    }
+
     /** One stream dispatch: {@code groups} groups of {@code rowsPerGroup} consecutive rows from {@code first}, all of one NSG class. */
     record Dispatch(int nsg, int rowsPerGroup, int first, int groups) {}
 

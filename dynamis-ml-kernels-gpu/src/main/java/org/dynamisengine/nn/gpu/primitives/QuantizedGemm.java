@@ -487,6 +487,36 @@ public final class QuantizedGemm implements AutoCloseable {
         return encoder.dispatch(pipeline(run, w, s.m()), bindings, params, groups, path.label(w.format()));
     }
 
+    /**
+     * Creates now the pipeline {@link #encode} dispatches for this call, and records nothing (Phase 3, eager pipelines: an
+     * engine creates its decode pipelines when it loads, so no decode step compiles one). The arguments are encode's (the
+     * bias and gate, which don't choose the kernel, left out; {@code residual} may be null without the residual epilogue),
+     * and the route is encode's ({@link #path}, alignment included), so encoding the same call afterwards creates no
+     * pipeline. Throws as encode does for an invalid call.
+     */
+    public void prepare(GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, GpuBuffer c, Shape s, Epilogue epilogue, GpuBuffer residual) {
+        Checks.notNull(w, "weights"); Checks.notNull(s, "shape"); Checks.notNull(epilogue, "epilogue");
+        if (!s.transposeB() || s.transposeA()) throw new IllegalArgumentException("the weights are W^T, A is not transposed: " + s);
+        if (s.n() != w.rows() || s.k() != w.cols()) throw new IllegalArgumentException("shape " + s.n() + "x" + s.k() + " does not match the weights " + w);
+        if (s.strideB() != 0 && s.batch() > 1) throw new IllegalArgumentException("a batch shares the weights: strideB must be 0");
+        Algorithm run = algorithm(s, w);
+        if (run == Algorithm.SKINNY && s.m() > SKINNY_MAX_M) throw new IllegalArgumentException("SKINNY needs m <= " + SKINNY_MAX_M + ": " + s);
+        Checks.range(a, 0, s.aElements(), input.bytes(), "A");
+        Checks.range(packed, 0, w.bytes() / 4, 4, "weights");
+        Checks.range(c, 0, s.cElements(), output.bytes(), "C");
+        if (a.offset() % 4 != 0 || packed.offset() % 4 != 0) throw new IllegalArgumentException("A and the weights must start on 4 bytes");
+        if (epilogue.residual()) Checks.range(Checks.notNull(residual, "residual"), 0, s.cElements(), output.bytes(), "residual");
+        var path = path(a, w, packed, c, s, epilogue, residual);
+        boolean q6 = w.format() == QuantizedMatrix.Format.Q6K;
+        switch (path) {
+            // the kernels encodePackedDown and encodePackedKv dispatch
+            case PACKED_DOWN -> fixedPipeline(q6 ? "gemm_q6k_down" : "gemm_q4k_down", w, true);
+            case PACKED_KV -> fixedPipeline(q6 ? "gemm_q6k_kv" : "gemm_q4k_kv", w, false);
+            case SKINNY1, SKINNY1G -> skinny1Pipeline(w.format(), epilogue.residual(), path == Path.SKINNY1G);
+            case SKINNY, TILED -> pipeline(run, w, s.m());
+        }
+    }
+
     /** The kernel {@link #encode} runs for a call. */
     enum Path {
         /** {@link Algorithm#TILED}. */
@@ -650,13 +680,7 @@ public final class QuantizedGemm implements AutoCloseable {
             if (path == Path.PACKED_KV) {
                 boolean q6 = w.format() == QuantizedMatrix.Format.Q6K, values = rows.v() > 0;
                 String kernel = q6 ? "gemm_q6k_kv_fold" : "gemm_q4k_kv_fold";
-                var pipeline = pipelines.computeIfAbsent(kernel + "/" + values, key -> {
-                    var accesses = new java.util.ArrayList<>(List.of(Access.READ, Access.READ));
-                    if (q6) accesses.add(Access.READ);
-                    accesses.addAll(List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ_WRITE));
-                    return device.pipeline(GemmF16.KERNELS.pipeline(kernel, accesses, types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE),
-                            Map.of("TPC", threads, "FOLD_VALUES", values ? 1 : 0)));
-                });
+                var pipeline = kvFoldPipeline(q6, values);
                 byte[] params = ParameterLayout.of(GemmF16.KERNELS, kernel).block().u32("headDim", config.headDim()).u32("pageSize", write.pageSize())
                         .u32("position", target.position()).u32("reservedTokens", write.reservedTokens()).u32("tablePositions", target.table().positions())
                         .bytes();
@@ -674,10 +698,7 @@ public final class QuantizedGemm implements AutoCloseable {
                         (q6 ? "qgemm.skinny.q6k.kv" : "qgemm.skinny.q4k.kv") + (values ? ".fold-v" : ".fold-k"));
             } else {
                 String kernel = ropeKvKernel(w.format(), output);
-                var pipeline = pipelines.computeIfAbsent("ROPEKV1/" + kernel, key -> device.pipeline(GemmF16.KERNELS.pipeline(kernel,
-                        List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ_WRITE, Access.READ_WRITE,
-                                Access.READ, Access.READ_WRITE),
-                        types(input, Precision.FP16), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE))));
+                var pipeline = ropeKv1Pipeline(w.format());
                 var s = Shape.ofTransposedB(1, w.rows(), w.cols(), 1, 0);
                 byte[] params = ParameterLayout.of(GemmF16.KERNELS, kernel).block().u32("m", 1).u32("n", s.n()).u32("k", s.k()).u32("lda", s.lda())
                         .u32("ldb", s.k()).u32("ldc", s.ldc()).f32("alpha", 1f).f32("beta", 0f).bool("transB", true).u32("strideA", s.strideA())
@@ -695,6 +716,40 @@ public final class QuantizedGemm implements AutoCloseable {
             if (errors == null) encoder.checkErrors(slot);
         }
         return encoder;
+    }
+
+    /** The fixed packed K/V kernel's fold for this format, k or v rows ({@code gemm_q#k_kv_fold}), compiled once. */
+    private GpuComputePipeline kvFoldPipeline(boolean q6, boolean values) {
+        String kernel = q6 ? "gemm_q6k_kv_fold" : "gemm_q4k_kv_fold";
+        return pipelines.computeIfAbsent(kernel + "/" + values, key -> {
+            var accesses = new java.util.ArrayList<>(List.of(Access.READ, Access.READ));
+            if (q6) accesses.add(Access.READ);
+            accesses.addAll(List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ_WRITE));
+            return device.pipeline(GemmF16.KERNELS.pipeline(kernel, accesses, types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE),
+                    Map.of("TPC", threads, "FOLD_VALUES", values ? 1 : 0)));
+        });
+    }
+
+    /** The one-row entry's fold for this format and this instance's output ({@code gemm_rope_kv1_*}), compiled once. */
+    private GpuComputePipeline ropeKv1Pipeline(QuantizedMatrix.Format format) {
+        String kernel = ropeKvKernel(format, output);
+        return pipelines.computeIfAbsent("ROPEKV1/" + kernel, key -> device.pipeline(GemmF16.KERNELS.pipeline(kernel,
+                List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ_WRITE, Access.READ_WRITE,
+                        Access.READ, Access.READ_WRITE),
+                types(input, Precision.FP16), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE))));
+    }
+
+    /**
+     * Creates now the pipeline {@link #encodeRopeKv} dispatches for this call, and records nothing (Phase 3, eager
+     * pipelines: an engine creates its decode pipelines when it loads, so no decode step compiles one). The route is
+     * encodeRopeKv's ({@link #ropeKvPath}). False, with nothing created, where the call doesn't fold ({@link #supportsRopeKv}).
+     */
+    public boolean prepareRopeKv(GpuBuffer a, QuantizedMatrix w, GpuBuffer packed, RopeKv.Rows rows, RopeKv.Target target) {
+        var path = supportsRopeKv(a, w, packed, rows, target) ? ropeKvPath(a, w, packed, rows, target) : null;
+        if (path == null) return false;
+        if (path == Path.PACKED_KV) kvFoldPipeline(w.format() == QuantizedMatrix.Format.Q6K, rows.v() > 0);
+        else ropeKv1Pipeline(w.format());
+        return true;
     }
 
     /** The 8B shapes of the single-row q|k|v dispatch (Phase 3): q 4096 x 4096, k and v 1024 x 4096. */
@@ -725,16 +780,7 @@ public final class QuantizedGemm implements AutoCloseable {
         if (a.offset() % 16 != 0 || qPacked.offset() % 16 != 0 || kPacked.offset() % 16 != 0 || vPacked.offset() % 16 != 0 || out.offset() % 2 != 0)
             throw new IllegalArgumentException("A and the weights must start on 16 bytes, the output on 2");
         boolean q6 = v.format() == QuantizedMatrix.Format.Q6K;
-        String kernel = q6 ? "gemm_qkv_single_q6v" : "gemm_qkv_single_q4v";
-        var pipeline = pipelines.computeIfAbsent(kernel, name -> {
-            var library = GemmF16.KERNELS;
-            var slots = List.of(new BindingLayout.BufferBinding(0, Access.READ, 2L * 4096), new BindingLayout.BufferBinding(1, Access.READ, q.bytes()),
-                    new BindingLayout.BufferBinding(2, Access.READ, k.bytes()), new BindingLayout.BufferBinding(3, Access.READ, v.bytes()),
-                    new BindingLayout.BufferBinding(4, Access.WRITE, 2L * 6144));
-            return device.pipeline(new PipelineDescriptor(library.bundle(name), library.entryPoint(name), new BindingLayout(slots, 0),
-                    library.localSize(name), Map.of(), types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE),
-                    PrimitiveReplayBounds.fixed(16, 16, 16, 16, 2)));
-        });
+        var pipeline = packedQkvPipeline(q, k, v);
         // 64-thread groups of 16 rows (4 lane sets of 16 threads, 4 rows each)
         return encoder.dispatch(pipeline, Map.of(0, a, 1, qPacked, 2, kPacked, 3, vPacked, 4, out), NO_PARAMETERS, new Dimensions(6144 / 16, 1, 1),
                 q6 ? "qgemm.qkv.q6v" : "qgemm.qkv.q4v");
@@ -762,12 +808,58 @@ public final class QuantizedGemm implements AutoCloseable {
                 || normWeights.offset() % 4 != 0 || out.offset() % 2 != 0)
             throw new IllegalArgumentException("x and the weights must start on 16 bytes, the norm weights on 4, the output on 2");
         String kernel = v.format() == QuantizedMatrix.Format.Q6K ? "gemm_qkv_norm_single_q6v" : "gemm_qkv_norm_single_q4v";
-        var pipeline = pipelines.computeIfAbsent(kernel, name -> device.pipeline(GemmF16.KERNELS.pipeline(name,
-                List.of(Access.READ, Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ), types(input, output),
-                Set.of(GpuCapabilities.SUBGROUP_SHUFFLE), reproducible ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of())));
+        var pipeline = packedQkvNormPipeline(v);
         byte[] params = ParameterLayout.of(GemmF16.KERNELS, kernel).block().f32("eps", eps).f32("invN", 1f / 4096).bytes();
         return encoder.dispatch(pipeline, Map.of(0, x, 1, qPacked, 2, kPacked, 3, vPacked, 4, out, 5, normWeights), params,
                 new Dimensions(6144 / 16, 1, 1), v.format() == QuantizedMatrix.Format.Q6K ? "qgemm.qkvnorm.q6v" : "qgemm.qkvnorm.q4v");
+    }
+
+    /** The single-row q|k|v kernel for v's format ({@code gemm_qkv_single_q#v}), compiled once. */
+    private GpuComputePipeline packedQkvPipeline(QuantizedMatrix q, QuantizedMatrix k, QuantizedMatrix v) {
+        String kernel = v.format() == QuantizedMatrix.Format.Q6K ? "gemm_qkv_single_q6v" : "gemm_qkv_single_q4v";
+        return pipelines.computeIfAbsent(kernel, name -> {
+            var library = GemmF16.KERNELS;
+            var slots = List.of(new BindingLayout.BufferBinding(0, Access.READ, 2L * 4096), new BindingLayout.BufferBinding(1, Access.READ, q.bytes()),
+                    new BindingLayout.BufferBinding(2, Access.READ, k.bytes()), new BindingLayout.BufferBinding(3, Access.READ, v.bytes()),
+                    new BindingLayout.BufferBinding(4, Access.WRITE, 2L * 6144));
+            return device.pipeline(new PipelineDescriptor(library.bundle(name), library.entryPoint(name), new BindingLayout(slots, 0),
+                    library.localSize(name), Map.of(), types(input, output), Set.of(GpuCapabilities.SUBGROUP_SHUFFLE),
+                    PrimitiveReplayBounds.fixed(16, 16, 16, 16, 2)));
+        });
+    }
+
+    /** The single-row q|k|v kernel with the attention norm folded in, for v's format ({@code gemm_qkv_norm_single_q#v}), compiled once. */
+    private GpuComputePipeline packedQkvNormPipeline(QuantizedMatrix v) {
+        String kernel = v.format() == QuantizedMatrix.Format.Q6K ? "gemm_qkv_norm_single_q6v" : "gemm_qkv_norm_single_q4v";
+        return pipelines.computeIfAbsent(kernel, name -> device.pipeline(GemmF16.KERNELS.pipeline(name,
+                List.of(Access.READ, Access.READ, Access.READ, Access.READ, Access.READ_WRITE, Access.READ), types(input, output),
+                Set.of(GpuCapabilities.SUBGROUP_SHUFFLE), reproducible ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of())));
+    }
+
+    /** The shapes {@link #encodePackedQkv} and {@link #encodePackedQkvNorm} take. */
+    private void checkPackedQkv(QuantizedMatrix q, QuantizedMatrix k, QuantizedMatrix v) {
+        if (!packedSingle) throw new ComputeException(ComputeException.Code.UNSUPPORTED, "the single-row q|k|v dispatch needs the packed-projection route");
+        if (!QKV_Q.equals(q) || !QKV_K.equals(k) || v.rows() != 1024 || v.cols() != 4096
+                || (v.format() != QuantizedMatrix.Format.Q4K && v.format() != QuantizedMatrix.Format.Q6K))
+            throw new IllegalArgumentException("q|k|v shapes: q " + q + ", k " + k + ", v " + v);
+    }
+
+    /**
+     * Creates now the pipeline {@link #encodePackedQkv} dispatches for these weights, and records nothing (eager pipelines).
+     * Throws as encodePackedQkv does where the route or the shapes don't fit.
+     */
+    public void preparePackedQkv(QuantizedMatrix q, QuantizedMatrix k, QuantizedMatrix v) {
+        checkPackedQkv(q, k, v);
+        packedQkvPipeline(q, k, v);
+    }
+
+    /**
+     * Creates now the pipeline {@link #encodePackedQkvNorm} dispatches for these weights, and records nothing (eager
+     * pipelines). Throws as encodePackedQkvNorm does where the route or the shapes don't fit.
+     */
+    public void preparePackedQkvNorm(QuantizedMatrix q, QuantizedMatrix k, QuantizedMatrix v) {
+        checkPackedQkv(q, k, v);
+        packedQkvNormPipeline(v);
     }
 
     private GpuComputePipeline fixedPipeline(String kernel, QuantizedMatrix w, boolean residual) {
@@ -826,13 +918,28 @@ public final class QuantizedGemm implements AutoCloseable {
             throw new IllegalArgumentException("fused up/gate needs 16-byte-aligned inputs and FP16-aligned output");
         // the grouping (upgateVariant) changes the kernel and grid only; every grouping keeps the label
         String kernel = upgateKernel(upgate);
-        var pipeline = pipelines.computeIfAbsent(kernel, name -> device.pipeline(fusedUpGateDescriptor(name, threads)));
+        var pipeline = fusedUpGatePipeline();
         return encoder.dispatch(pipeline, Map.of(0, input, 1, upPacked, 2, gatePacked, 3, output),
                 NO_PARAMETERS, fusedGroups(kernel, threads), "qgemm.skinny.q4k.fused-up-gate");
     }
 
     /** Whether this instance can run the profiled single-token fused projection. */
     public boolean supportsFusedQ4kUpGate() { return fusedQ4k; }
+
+    /** This instance's fused up/gate grouping ({@link #upgateKernel}), compiled once. */
+    private GpuComputePipeline fusedUpGatePipeline() {
+        return pipelines.computeIfAbsent(upgateKernel(upgate), name -> device.pipeline(fusedUpGateDescriptor(name, threads)));
+    }
+
+    /**
+     * Creates now the pipeline {@link #encodeFusedQ4kUpGate} dispatches, and records nothing (eager pipelines). False, with
+     * nothing created, where encodeFusedQ4kUpGate refuses with UNSUPPORTED (no fused route here, or reproducible mode).
+     */
+    public boolean prepareFusedQ4kUpGate() {
+        if (!supportsFusedQ4kUpGate() || reproducible) return false;
+        fusedUpGatePipeline();
+        return true;
+    }
 
     static boolean fusedUpGateFits(GpuCapabilities caps) {
         // Each of the 256 lanes stores a float2 in shared memory. All four slots are storage buffers.
