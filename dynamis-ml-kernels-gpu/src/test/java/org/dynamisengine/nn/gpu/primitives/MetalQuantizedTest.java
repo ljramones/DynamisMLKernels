@@ -54,10 +54,12 @@ class MetalQuantizedTest extends QuantizedConformance {
                     var stock = e.download(c);
                     exact.encode(e, a, weights, w, c, shape, epilogue, null, null, r);
                     String label = format == QuantizedMatrix.Format.Q4K ? "qgemm.skinny.q4k.down" : "qgemm.skinny.q6k.down";
+                    // the forced SKINNY instance: the one-row entry where it runs (Phase 3; the paired mapping), else the generic kernel
+                    String stockLabel = forced.skinny1Route() ? "qgemm.skinny1." + (format == QuantizedMatrix.Format.Q4K ? "q4k" : "q6k") : "qgemm.skinny";
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
                         // fast exact (contract v2 C2.8): reproducible mode runs C2.1 at one row, here the packed kernel
-                        assertEquals(List.of(label, "qgemm.skinny", label),
+                        assertEquals(List.of(label, stockLabel, label),
                                 sub.dispatchTimings().stream().map(DispatchTiming::label).toList());
                     }
                     assertArrayEquals(stock.bytes(), direct.bytes());
@@ -103,10 +105,14 @@ class MetalQuantizedTest extends QuantizedConformance {
                     exact.encode(e, a, w, weights, c, shape);
                     auto.encode(e, a, w, weights, c, scaled);
                     String label = format == QuantizedMatrix.Format.Q4K ? "qgemm.skinny.q4k.kv" : "qgemm.skinny.q6k.kv";
+                    // SKINNY at this shape outside the packed kernel (the forced instance, and alpha 0.5): the one-row entry
+                    // where it runs (Phase 3; the paired mapping), else the generic kernel
+                    assertEquals(auto.skinny1Route(), stock.skinny1Route());
+                    String one = auto.skinny1Route() ? "qgemm.skinny1." + (format == QuantizedMatrix.Format.Q4K ? "q4k" : "q6k") : "qgemm.skinny";
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
                         // fast exact (contract v2 C2.8): reproducible mode runs C2.1 at one row, here the packed kernel
-                        assertEquals(List.of(label, "qgemm.skinny", label, "qgemm.skinny"),
+                        assertEquals(List.of(label, one, label, one),
                                 sub.dispatchTimings().stream().map(DispatchTiming::label).toList());
                     }
                     assertArrayEquals(halfBytes(expected), direct.bytes());
@@ -166,9 +172,12 @@ class MetalQuantizedTest extends QuantizedConformance {
                     var fx = e.download(fusedExact);
                     var sep = e.download(separate);
                     String label = vFormat == QuantizedMatrix.Format.Q4K ? "qgemm.qkv.q4v" : "qgemm.qkv.q6v";
+                    // the three SKINNY dispatches take the one-row entry where it runs (Phase 3): the generic SKINNY's bits
+                    String qLabel = stock.skinny1Route() ? "qgemm.skinny1.q4k" : "qgemm.skinny";
+                    String vLabel = !stock.skinny1Route() ? "qgemm.skinny" : vFormat == QuantizedMatrix.Format.Q4K ? "qgemm.skinny1.q4k" : "qgemm.skinny1.q6k";
                     try (var sub = device.queue().submit(e)) {
                         assertTrue(sub.await(WAIT));
-                        assertEquals(List.of(label, label, "qgemm.skinny", "qgemm.skinny", "qgemm.skinny"),
+                        assertEquals(List.of(label, label, qLabel, qLabel, vLabel),
                                 sub.dispatchTimings().stream().map(DispatchTiming::label).toList());
                     }
                     assertArrayEquals(halfBytes(expected), f.bytes(), vFormat + ": fused against the CPU reference");

@@ -21,6 +21,23 @@ final class PrimitiveReplayBounds {
             var layout = ParameterLayout.of(library, name);
             return layout.replayBounds(Set.copyOf(layout.fields()), (recorded, edited) -> kvWrite(layout, recorded, edited));
         }
+        if (name.startsWith("gemm_q_skinny1_")) {
+            // The one-row entry (QuantizedGemm.path): the generic slots and parameter block, one row, no bounds checks.
+            var layout = ParameterLayout.of(library, name);
+            var shape = new HashSet<>(layout.fields());
+            shape.removeAll(Set.of("alpha", "beta"));
+            boolean residual = specialization.getOrDefault(library.constants(name).get("RESIDUAL").id(), 0) != 0;
+            int[] aligned = residual ? new int[] {0, 1, 2, 5} : new int[] {0, 1, 2};
+            return layout.replayBounds(shape, (recorded, edited) -> {
+                // alpha and beta may change (the kernel reads both); the shape, the epilogue and its one row may not
+                keepFields(layout, recorded, edited, Set.of("alpha", "beta"));
+                require(subgrid(edited.groups(), recorded.groups()), name + " exceeds recorded group counts");
+                for (int slot = 0; slot < 6; slot++) keepCapacity(recorded, edited, slot);
+                // its uint4 views of A and W, and C and the residual as the host checked them
+                for (int slot : aligned)
+                    require(edited.binding(slot).offset() % 16 == 0, name + " needs binding " + slot + " on 16 bytes");
+            });
+        }
         if (name.startsWith("gemm_q_skinny") || name.startsWith("gemm_q_tiled")) {
             var layout = ParameterLayout.of(library, name);
             var shape = new HashSet<>(layout.fields());

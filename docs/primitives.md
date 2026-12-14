@@ -407,6 +407,23 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
     - **Override:** `dynamismlkernels.gemv.threads` (16 or 32).
     - **Speed:** on the 40-core M4 Max, 4K decode is 0.5–1.3% slower than 0.1.x across three measurements (0.5% for the shipped build), concentrated in SKINNY and
       packed K/V. 16 × 1 was 2.4% slower, 8 × 2 5.9%, and a software-pipelined paired shuffle 1.8% (Phase 2a W1).
+  - **One-row entry** (Phase 3, 2026-12-14): two kernels give SKINNY's bits at one row, in both modes.
+    - **`gemm_q_skinny1_{q4k,q6k}[_h]`** (`gemm_q_skinny1_body.slang`) runs m = 1 of one matrix where the paired
+      mapping runs (native Metal on Apple GPUs). The other conditions are Q4_K or Q6_K weights, n % 16 == 0 and
+      k % 1024 == 0, and no bias, activation or gate (the residual, alpha and beta are kept). A, W, C and the residual
+      must start on 16 bytes. This covers the engine's single-row q, o (with the residual), stacked q|k|v, up and head
+      GEMVs.
+      - It keeps the generic kernel's mapping, tree, barriers and store, and its six slots and parameter block, so a
+        replay edits it as it does SKINNY. Rebound regions must stay on 16 bytes.
+      - Only the code differs. A and W are read through 16-byte views, and the scale decode stays in registers. Each
+        unit is straight-line, the residual is a specialization constant, and K is a run-time loop bound.
+    - **`gemm_q_skinny*`** runs every other case and every other device. The fixed packed K/V and down kernels still
+      come first on the fixed-dispatch route.
+    - **Disabling:** `-Ddynamismlkernels.skinny1=false` runs the generic SKINNY everywhere. The dispatch label tells the
+      two apart: `qgemm.skinny1.q4k` or `.q6k`, against `qgemm.skinny`.
+    - **Verified:** `QuantizedConformance.skinny1EqualsTheGenericSkinny` compares the two byte for byte. It covers the
+      engine's shapes, FP16 and FP32 C, both modes and the fallback cases. `CodegenHandPortProbe#equality` also
+      compares the entry with the hand-written MSL port at the o shape.
   - **Checks:** every mapping must equal the order's CPU twin bit for bit (`C21OrderTest`,
     `QuantizedConformance#skinnyEveryMappingEqualsTheC21Order`, and the fixed-kernel tests in every mapping). That
     lets a mapping change without re-qualifying the order.
