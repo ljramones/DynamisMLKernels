@@ -942,6 +942,29 @@ The "Used by" column refers to the M4 Max Metal profile (`PrimitiveRoute`), whic
   - `MetalAttentionTest.listsTheStagedVariantsThisRunCompiles` lists the bundle each run compiles. Under validation it fails if the substituted set differs from this table, so a new kernel over the limit, or one brought under it, has to update the record.
   - From DynamisGPU's next release, `KernelVariants.creationFallbacks` also records each substitution with its reason.
 
+### `DecodeAttention`: the shared KV read (Phase 3, 2026-12-14)
+
+C2.4's Metal kernels can run one group per (token row, KV head) instead of one per query head. The group serves the KV head's 4 query heads (`attn_decode_metal_{64,128}_{NSG}_kv4`), so each K and V load serves all 4.
+
+- **Bits:**
+  - Each query head's arithmetic is the one-row kernel's: the same partition plan, score chains, softmax, value chains and merge trees.
+  - The output is bit-identical to one group per query head, and to the CPU twin, in every mode.
+  - Only the mapping changes, which is outside the contract. A multi-row pass runs one row per group.
+- **Preconditions** (`DecodeAttention.sharedKvRefusal`): the route runs only where its conformance test runs. When any precondition fails, the pass falls back to one group per query head.
+  1. **The switch:** `-Ddynamismlkernels.attention.sharedKv` is not `false`, and no rows per group are forced.
+  2. **Native Metal:** the device fingerprint's backend is Metal, and the Metal implementation runs. MoltenVK and lavapipe run the Slang kernels.
+  3. **SIMD width 32:** the fingerprint's subgroup sizes are exactly 32.
+  4. **GQA factor 4:** query heads = 4 × KV heads.
+  5. **Shape:** head dimension 64 or 128, and the device takes 4 SIMD groups and the kernel's group memory.
+     - The kernel uses 13,312 bytes at NSG 4.
+     - That is under half the 32 KiB limit, so the kernel is also created under Metal shader validation.
+  6. **Alignment:** pages hold a multiple of the 32-key chunk. One page lookup per chunk serves all 4 heads.
+- **Disabling:** `-Ddynamismlkernels.attention.sharedKv=false` restores one group per query head. The dispatch labels stay `attention.decode.v2` / `attention.combine.v2`.
+- **Verified:**
+  - `DecodeAttentionConformance` runs every test in every mapping, the shared read among them.
+  - `sharedKvReadEqualsTheCurrentKernelsAndTheTwin` compares the shared read, the current kernels and the twin at the Llama 3.1 8B shape. It covers 1K to 32K keys: page and chunk edges, every NSG threshold, decode rows, 5- and 16-row passes, passes straddling a threshold, and a window.
+  - `DecodeAttentionSharedKvRouteTest` refuses the route on each failed precondition, one test per precondition.
+
 ## `PagedKvCache`
 
 Keys and values of many sequences in fixed-size pages of a pool (1.11.0).

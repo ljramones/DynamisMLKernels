@@ -40,9 +40,12 @@
 //   - masking from each row's key count and window in place of a mask buffer; a group's rows attend the same chunks
 //     (DecodeAttention.plan), and V loads past the group's last key read that key (weight 0);
 //   - NSG and the rows per group (Q) fixed per entry; static group memory of llama.cpp's dynamic size;
-//   - the reduce writes FP16 in DynamisMLKernels' [heads][rows][dim] layout.
-// tools/build_metal_kernels.py makes one file per entry, defining DK, NSG, Q and ENTRY (stream kernels: STREAM) or DK and
-// ENTRY (reduce kernels: REDUCE).
+//   - the reduce writes FP16 in DynamisMLKernels' [heads][rows][dim] layout;
+//   - the shared KV read (Phase 3, 2026-12-14; SHARED_KV): a group per (token row, KV head) whose Q rows are the KV head's
+//     Q query heads, so each K and V load serves Q query heads. Each row's arithmetic is that of the one-row kernel, so the
+//     bits are the same.
+// tools/build_metal_kernels.py makes one file per entry, defining DK, NSG, Q and ENTRY (stream kernels: STREAM, and
+// SHARED_KV for the shared read) or DK and ENTRY (reduce kernels: REDUCE).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -99,8 +102,14 @@ constant constexpr short PV  = (DV + 127)/128*128;
 constant constexpr short PV4 = PV/4;
 constant constexpr short SH  = 4*Q*C;                // group memory per SIMD group, in halves
 
-// group memory in halves, as llama.cpp's fa_vec_smem: the query rows, per-SIMD-group scratch, per-SIMD-group results
+// group memory in halves, as llama.cpp's fa_vec_smem: the query rows, per-SIMD-group scratch, per-SIMD-group results. The
+// shared-KV-read kernels reserve only the Q query rows the group reads (every SIMD group writes the same rows), which keeps
+// them at most half the device's 32 KiB, so they can be created under Metal shader validation
+#if defined(SHARED_KV)
+constant constexpr int SMEM_Q = Q*PK;
+#else
 constant constexpr int SMEM_Q = Q*NSG*PK;
+#endif
 constant constexpr int SMEM_S = NSG*SH;
 constant constexpr int SMEM_O = 2*NSG*Q*PV;
 constant constexpr int SMEM   = SMEM_Q + SMEM_S + SMEM_O;
@@ -121,13 +130,21 @@ kernel void ENTRY(
     threadgroup half * shmem_f16 = (threadgroup half *) shmem;
 
     const short iwg  = tgpig[2];
-    const uint  head = tgpig[1];
-    const uint  kvHead = head/(p.heads/p.kvHeads);
 
-    // the group's rows (consecutive, of one NSG class): row, key count n, first key under the window
-    uint row[Q], n[Q], ws[Q];
+    // the group's rows: query head, token row, key count n, first key under the window. One query head and Q consecutive
+    // token rows of one NSG class; with SHARED_KV one token row and the KV head's Q query heads (heads = Q kvHeads)
+    uint head[Q], row[Q], n[Q], ws[Q];
+#if defined(SHARED_KV)
+    const uint  kvHead = tgpig[1];
     FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
-        row[qq] = p.rowFirst + tgpig[0]*Q + qq;
+        head[qq] = kvHead*Q + qq;
+        row[qq]  = p.rowFirst + tgpig[0];
+#else
+    const uint  kvHead = tgpig[1]/(p.heads/p.kvHeads);
+    FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
+        head[qq] = tgpig[1];
+        row[qq]  = p.rowFirst + tgpig[0]*Q + qq;
+#endif
         n[qq]   = p.keys - p.queries + 1 + row[qq];
         ws[qq]  = p.window == 0 || n[qq] <= p.window ? 0 : n[qq] - p.window;
     }
@@ -143,7 +160,7 @@ kernel void ENTRY(
 
     // load the Q query rows to shared memory
     for (short qq = 0; qq < Q; ++qq) {
-        device const half4 * q4 = q + (head*p.queries + row[qq])*DK4;
+        device const half4 * q4 = q + (head[qq]*p.queries + row[qq])*DK4;
         for (short i = tiisg; i < PK4; i += NW) {
             sq4[qq*PK4 + i] = i < DK4 ? q4[i] : half4(0.0h);
         }
@@ -374,7 +391,7 @@ kernel void ENTRY(
         device float  * dst1 = partials + nrows*DV*NWG;
 
         FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
-            const uint rid = row[qq]*p.heads + head;
+            const uint rid = row[qq]*p.heads + head[qq];
 
             for (short i = tiisg; i < DV4; i += NW) {
                 dst4[rid*DV4*NWG + NWG*i + iwg] = so4[qq*DV4 + i];

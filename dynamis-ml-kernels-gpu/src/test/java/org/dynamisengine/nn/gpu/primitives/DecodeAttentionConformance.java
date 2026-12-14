@@ -317,6 +317,54 @@ abstract class DecodeAttentionConformance {
         }
     }
 
+    /**
+     * Phase 3 (2026-12-14): the shared KV read (a group per KV head serving its 4 query heads, {@code attn_decode_metal_*_kv4})
+     * equals the current Metal kernels (a group per query head) and the CPU twin bit for bit, at the Llama 3.1 8B shape
+     * (32 query heads, 8 KV heads, D 128, 64-key pages): 1K to 32K keys at page (64) and chunk (32) edges and every NSG
+     * threshold, decode rows, passes of 5 and 16 rows, passes straddling an NSG threshold, and a window. One fill of
+     * 33,024 keys, truncated case by case (longest first). D 64 and 256 run in {@link #equalsTheTwin} with every mapping.
+     */
+    @Test void sharedKvReadEqualsTheCurrentKernelsAndTheTwin() {
+        var shared = new Mapping(DecodeAttention.Kernels.METAL, 0, true);
+        var current = new Mapping(DecodeAttention.Kernels.METAL, 0, false);
+        org.junit.jupiter.api.Assumptions.assumeTrue(mappings().contains(shared), "the Metal kernels");
+        shared.apply(() -> { try (var a = DecodeAttention.create(device)) { assertTrue(a.sharesKv(32, 8, 128, PAGE), "the shared route applies at 32/8 heads, D 128 on this device"); } });
+        current.apply(() -> { try (var a = DecodeAttention.create(device)) { assertTrue(!a.sharesKv(32, 8, 128, PAGE), "sharedKv=false restores the current kernels"); } });
+        int[][] cases = {   // keys, rows, window; keys descending (the sequence is truncated)
+            {33024, 1, 0}, {33024, 5, 0}, {32769, 1, 0}, {32768, 1, 0}, {32768, 16, 300}, {32767, 1, 0}, {16385, 1, 0}, {16384, 1, 0},
+            {16383, 1, 0}, {8448, 1, 0}, {8193, 1, 0}, {8193, 5, 0}, {8192, 1, 0}, {8191, 1, 0}, {4352, 1, 0}, {4352, 16, 300},
+            {4104, 16, 0}, {4097, 1, 0}, {4096, 1, 0}, {4096, 16, 0}, {4095, 1, 0}, {2056, 16, 0}, {2049, 1, 0}, {2048, 1, 0},
+            {2047, 1, 0}, {1025, 1, 0}, {1025, 5, 0}, {1024, 1, 0}, {1024, 16, 0}, {1023, 1, 0}, {100, 1, 0}, {33, 4, 0}, {16, 16, 0}};
+        var r = new SplittableRandom(2420);
+        try (var f = fill(8, 128, 33024, r.split())) {
+            for (int[] c : cases) {
+                int keys = c[0], rows = c[1], window = c[2];
+                f.cache().truncate(f.sequence(), keys);
+                var q = queries(32, rows, 128, r.split());
+                short[][][] want = twinParallel(f, q, keys, window);
+                short[][][][] got = new short[2][][][];
+                shared.apply(() -> got[0] = run(f, q, window));
+                current.apply(() -> got[1] = run(f, q, window));
+                String what = "keys " + keys + " rows " + rows + " window " + window;
+                assertSame(want, got[1], keys, "current kernels vs the twin, " + what);
+                assertSame(want, got[0], keys, "shared KV read vs the twin, " + what);
+                assertSame(got[1], got[0], keys, "shared KV read vs the current kernels, " + what);
+            }
+        }
+    }
+
+    /** {@link #twin}, heads in parallel. */
+    static short[][][] twinParallel(Filled f, short[][][] q, int keys, int window) {
+        int heads = q.length, queries = q[0].length, d = q[0][0].length, hpk = heads / f.k().length;
+        short[][][] want = new short[heads][queries][d];
+        java.util.stream.IntStream.range(0, heads * queries).parallel().forEach(hr -> {
+            int h = hr / queries, row = hr % queries, n = keys - queries + 1 + row, start = window == 0 || n <= window ? 0 : n - window;
+            float[] o = DecodeAttention.reference(q[h][row], f.of(h / hpk), n, start, (float) (1 / Math.sqrt(d)));
+            for (int i = 0; i < d; i++) want[h][row][i] = Float.floatToFloat16(o[i]);
+        });
+        return want;
+    }
+
     /** solo() truncates the sequence, so each mapping gets a fresh fill of the same keys and values (same seed). */
     @Test void rowsAreIndependentOfThePass() {
         var mappings = mappings();
@@ -400,18 +448,26 @@ abstract class DecodeAttentionConformance {
         }
     }
 
-    /** An implementation and mapping: the adapted Metal kernels with forced rows per group (0: the table), or Slang. */
-    record Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup) {
+    /**
+     * An implementation and mapping: the adapted Metal kernels with the shared KV read ({@code sharedKv}, where heads are
+     * 4 per KV head) or forced rows per group (0: the table), or Slang.
+     */
+    record Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup, boolean sharedKv) {
+        Mapping(DecodeAttention.Kernels kernels, int rowsPerGroup) { this(kernels, rowsPerGroup, false); }
+
         void apply(Runnable body) {
             var kernels0 = DecodeAttention.kernelsOverride;
             int rows0 = DecodeAttention.rowsOverride;
+            boolean shared0 = DecodeAttention.sharedKv;
             DecodeAttention.kernelsOverride = kernels;
             DecodeAttention.rowsOverride = rowsPerGroup;
+            DecodeAttention.sharedKv = sharedKv;
             try {
                 body.run();
             } finally {
                 DecodeAttention.kernelsOverride = kernels0;
                 DecodeAttention.rowsOverride = rows0;
+                DecodeAttention.sharedKv = shared0;
             }
         }
 
@@ -419,16 +475,17 @@ abstract class DecodeAttentionConformance {
             return switch (kernels) {
                 case SLANG -> "slang";
                 case PORTABLE -> "portable";
-                case METAL -> "metal, rows per group " + (rowsPerGroup == 0 ? "by table" : rowsPerGroup);
+                case METAL -> sharedKv ? "metal, shared KV read (4 query heads per KV head; else rows by table)"
+                        : "metal, rows per group " + (rowsPerGroup == 0 ? "by table" : rowsPerGroup);
             };
         }
     }
 
     /** The mappings this device runs (the test is skipped when there are none). */
     List<Mapping> mappings() {
-        List<Mapping> all = List.of(new Mapping(DecodeAttention.Kernels.METAL, 0), new Mapping(DecodeAttention.Kernels.METAL, 1),
-                new Mapping(DecodeAttention.Kernels.METAL, 2), new Mapping(DecodeAttention.Kernels.SLANG, 0),
-                new Mapping(DecodeAttention.Kernels.PORTABLE, 0));
+        List<Mapping> all = List.of(new Mapping(DecodeAttention.Kernels.METAL, 0, true), new Mapping(DecodeAttention.Kernels.METAL, 0),
+                new Mapping(DecodeAttention.Kernels.METAL, 1), new Mapping(DecodeAttention.Kernels.METAL, 2),
+                new Mapping(DecodeAttention.Kernels.SLANG, 0), new Mapping(DecodeAttention.Kernels.PORTABLE, 0));
         List<Mapping> runs = new ArrayList<>();
         for (var m : all) {
             m.apply(() -> {
