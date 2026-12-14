@@ -135,18 +135,30 @@ class C24ExpProbe {
                 "the shipped shared-KV-read pipelines (DecodeAttention.metalShared, a group per KV head serving its 4 query heads): the software exp"),
         SHARED_RECOMPILED("shared-software-recompiled", true, false, null, "the shipped shared-KV MSL unchanged, compiled by the probe (control)"),
         SHARED_HW_FAST("shared-hw-exp2-fast", true, false, "fast::exp2(x * 1.442695040888963f)", "the shared-KV kernel with the hardware exp2 (bits differ)"),
-        SHARED_EXP_FREE("shared-exp-free", true, false, "1.0f + x", "the shared-KV kernel with no exp at all (timing floor; wrong values)");
+        SHARED_EXP_FREE("shared-exp-free", true, false, "1.0f + x", "the shared-KV kernel with no exp at all (timing floor; wrong values)"),
+        SHARED_EXP3("shared-exp3", true, false, "fa_exp3(x)", EXP3, EXP3_LINE,
+                "the shared-KV kernel with the candidate bit-identical exp (arm 3, test-only: one exponent add, k from the magic sum's bits; "
+                        + "the same bits as the kit's exp on [-70, 0], NaN and below -70; exp3Identity)");
 
-        final String label, body, what;
+        final String label, body, what, prelude, line;
         final boolean shared, shipped;
 
         Arm(String label, boolean shared, boolean shipped, String body, String what) {
+            this(label, shared, shipped, body, null, null, what);
+        }
+
+        Arm(String label, boolean shared, boolean shipped, String body, String prelude, String line, String what) {
             this.label = label;
             this.shared = shared;
             this.shipped = shipped;
             this.body = body;
+            this.prelude = prelude;
+            this.line = line;
             this.what = what;
         }
+
+        /** Whether the arm must give the shipped kernels' bits (the software arms and the bit-identical exp). */
+        boolean identical() { return body == null || prelude != null; }
 
         boolean software() { return body == null; }
 
@@ -172,13 +184,37 @@ class C24ExpProbe {
         return new String(ex.bytes(), StandardCharsets.UTF_8);
     }
 
-    /** The shipped text with fa_exp's body replaced by the arm's (software arms: unchanged). */
+    /**
+     * Arm 3's candidate (Phase 3, 2026-12-14; test-only until the maintainer's threshold is crossed): the kit's exp on
+     * C2.4's live domain [-70, 0] with the same bits and fewer operations. k is the magic sum's low bits (|x log2 e| <= 101,
+     * far below 2^22, so y = 1.5 2^23 + k exactly and int(y - ROUND) = bits(y) - bits(ROUND)); the clamp is dropped (x is
+     * in [-70, 0]); and 2^k is applied as one exponent add, exact because t is in about [0.7, 1.42] and k >= -101 keeps
+     * t 2^k normal, where the shipped exp's two exact power-of-two multiplies give the same value. The reduction, the
+     * polynomial and its Horner order are the shipped ones.
+     */
+    static final String EXP3 = """
+            static inline float fa_exp3(float x) {
+                const float LOG2E = 1.442695040888963f, LN2_HI = 0.693359375f, LN2_LO = -2.12194440e-4f, ROUND = 12582912.0f;
+                const float y = x * LOG2E + ROUND;
+                const float kf = y - ROUND;
+                float r = fma(kf, -LN2_HI, x);
+                r = fma(kf, -LN2_LO, r);
+                const float q = fma(fma(fma(fma(fma(1.984127e-4f, r, 0.0013888889f), r, 0.008333334f), r, 0.041666668f), r, 0.16666667f), r, 0.5f);
+                const float t = fma(q, r * r, r) + 1.0f;
+                const int k = as_type<int>(y) - as_type<int>(ROUND);
+                return as_type<float>(as_type<int>(t) + (k << 23));
+            }
+            """;
+    /** fa_exp with arm 3: 0 below -70 and for NaN (the shipped exp's +0 after the flush), else fa_exp3. */
+    static final String EXP3_LINE = "static inline float fa_exp(float x) { return !(x >= -70.0f) ? 0.0f : fa_exp3(x); }";
+
+    /** The shipped text with fa_exp's definition replaced by the arm's (software arms: unchanged). */
     static String variant(String shipped, Arm arm) {
         int at = shipped.indexOf(FA_EXP);
         if (at < 0 || shipped.indexOf(FA_EXP, at + 1) >= 0) throw new IllegalStateException("fa_exp's definition does not occur exactly once");
         if (arm.software()) return shipped;
-        return shipped.substring(0, at) + "static inline float fa_exp(float x) { return x < -70.0f ? 0.0f : " + arm.body + "; }"
-                + shipped.substring(at + FA_EXP.length());
+        String line = arm.line != null ? arm.line : "static inline float fa_exp(float x) { return x < -70.0f ? 0.0f : " + arm.body + "; }";
+        return shipped.substring(0, at) + (arm.prelude == null ? "" : arm.prelude) + line + shipped.substring(at + FA_EXP.length());
     }
 
     /** The arm's pipeline for a shipped one: the same descriptor (entry, bindings, group size, features), the arm's text. */
@@ -373,8 +409,8 @@ class C24ExpProbe {
             var d = diff(viaEncode, got, rows);
             report.append(String.format(Locale.ROOT, "C24-EXP-CHECK %s | %-26s vs encode | %d of %d FP16 outputs differ (max %d ulp)%s%n", dp.name(),
                     arm.label, d.count(), got.length, d.maxUlp(), d.count() > 0 ? " [" + d.first() + "]" : ""));
-            if (arm.software() && d.count() != 0) failures.add(dp.name() + ": " + arm.label + " differs from encode: " + d.first());
-            if (!arm.software() && d.count() == 0) report.append("  (note: this arm gave encode's bits on this data)\n");
+            if (arm.identical() && d.count() != 0) failures.add(dp.name() + ": " + arm.label + " differs from encode: " + d.first());
+            if (!arm.identical() && d.count() == 0) report.append("  (note: this arm gave encode's bits on this data)\n");
         }
     }
 
@@ -853,6 +889,121 @@ class C24ExpProbe {
             buffers.forEach(GpuBuffer::close);
             if (vk != null) vk.close();
         }
+    }
+
+    // --- arm 3's identity (no timing) ----------------------------------------------------------------------------------
+
+    /** Arm 3's exp as Java float arithmetic (every operation rounded once, fma fused): the CPU half of the proof. */
+    static float exp3(float x) {
+        if (!(x >= -70f)) return 0f;
+        final float LOG2E = 1.442695040888963f, LN2_HI = 0.693359375f, LN2_LO = -2.12194440e-4f, ROUND = 12582912.0f;
+        float y = x * LOG2E + ROUND, kf = y - ROUND;
+        float r = Math.fma(kf, -LN2_HI, x);
+        r = Math.fma(kf, -LN2_LO, r);
+        float q = Math.fma(Math.fma(Math.fma(Math.fma(Math.fma(1.984127e-4f, r, 0.0013888889f), r, 0.008333334f), r, 0.041666668f), r, 0.16666667f), r, 0.5f);
+        float t = Math.fma(q, r * r, r) + 1.0f;
+        int k = Float.floatToRawIntBits(y) - Float.floatToRawIntBits(ROUND);
+        return Float.intBitsToFloat(Float.floatToRawIntBits(t) + (k << 23));
+    }
+
+    /** The shipped fa_exp (fn 0) and arm 3's (fn 1), both from the shipped stream kernel's text, as one probe kernel. */
+    static String exp3Source(String shipped) {
+        int from = shipped.indexOf("// the kit's software exp"), at = shipped.indexOf(FA_EXP);
+        if (from < 0 || at < from) throw new IllegalStateException("fa_repro_exp / fa_exp not found in the shipped kernel");
+        String fns = shipped.substring(from, shipped.indexOf('\n', at) + 1);
+        return "#include <metal_stdlib>\nusing namespace metal;\n\n" + fns + EXP3 + EXP3_LINE.replace("fa_exp(", "fa_exp_arm3(") + """
+
+                struct ExpProbeParams { uint fn; uint base; uint stride; uint count; uint gridX; };
+
+                kernel void c24_exp3_probe(device uint * out [[buffer(0)]], constant ExpProbeParams & p [[buffer(1)]],
+                        uint3 group [[threadgroup_position_in_grid]], uint3 local [[thread_position_in_threadgroup]]) {
+                    const uint i = (group.y * p.gridX + group.x) * 64 + local.x;
+                    if (i >= p.count) return;
+                    const float x = as_type<float>(p.base + i * p.stride);
+                    out[i] = as_type<uint>(p.fn == 0 ? fa_exp(x) : fa_exp_arm3(x));
+                }
+                """;
+    }
+
+    /**
+     * Arm 3's bit identity, exhaustively: on the GPU (Metal, DynamisGPU's compile options), the shipped fa_exp against arm
+     * 3's over every FP32 value in [-70, -0] and +0 (the live domain), every value below -70 down to -inf (the floor), and
+     * NaNs (every 4099th pattern of both signs); on the CPU, arm 3 in Java float arithmetic against the contract
+     * (DecodeAttention.exp) over [-70, 0]. Both must differ nowhere.
+     */
+    @Test void exp3Identity() {
+        long minus0 = 0x80000000L, minus70 = Float.floatToRawIntBits(-70f) & 0xFFFFFFFFL, minusInf = 0xFF800000L;
+        record Range(String name, long first, long count, long stride) {}
+        var ranges = new ArrayList<Range>();
+        ranges.add(new Range("[-70, -0]", minus0, minus70 - minus0 + 1, 1));
+        ranges.add(new Range("+0", 0, 1, 1));
+        ranges.add(new Range("(-inf, -70) and -inf", minus70 + 1, minusInf - minus70, 1));
+        ranges.add(new Range("NaN, positive sign", 0x7F800001L, (0x7FFFFFFFL - 0x7F800001L) / 4099 + 1, 4099));
+        ranges.add(new Range("NaN, negative sign", 0xFF800001L, (0xFFFFFFFFL - 0xFF800001L) / 4099 + 1, 4099));
+        var report = new StringBuilder("C24-EXP3 arm 3's exp against the shipped fa_exp (GPU, Metal) and the contract (CPU)\n");
+        var failures = new ArrayList<String>();
+        int chunk = 1 << 23;
+        var owned = new ArrayList<GpuComputePipeline>();
+        try (var a = DecodeAttention.create(device); var b0 = Devices.buffer(device, chunk); var b1 = Devices.buffer(device, chunk)) {
+            var ex = new EnumMap<Backend, KernelBundle.Executable>(Backend.class);
+            ex.put(Backend.METAL, new KernelBundle.Executable(KernelBundle.Format.MSL_SOURCE, exp3Source(text(a.metalShared(D, 4))).getBytes(StandardCharsets.UTF_8)));
+            var pipe = device.pipeline(probeDescriptor(new KernelBundle("phase3.c24exp.exp3", "test", ex), "c24_exp3_probe"));
+            owned.add(pipe);
+            for (var rg : ranges) {
+                long gpuDiffer = 0, cpuDiffer = 0, n = 0;
+                String firstGpu = "-", firstCpu = "-";
+                for (long done = 0; done < rg.count(); done += chunk) {
+                    int count = (int) Math.min(chunk, rg.count() - done);
+                    long base = rg.first() + done * rg.stride();
+                    int[][] got = new int[2][];
+                    for (int fn = 0; fn < 2; fn++) {
+                        var grid = KernelDispatch.grid(device.capabilities(), (count + 63) / 64);
+                        byte[] prm = new KernelDispatch.Params(5).u32(fn).u32(base).u32(rg.stride()).u32(count).u32(grid.x()).bytes();
+                        var out = fn == 0 ? b0 : b1;
+                        try (var enc = device.encoder()) {
+                            enc.dispatch(pipe, Map.of(0, out), prm, grid);
+                            var read = enc.download(out);
+                            Devices.run(device, enc);
+                            got[fn] = Devices.ints(read, count);
+                        }
+                    }
+                    boolean live = rg.name().startsWith("[-70") || rg.name().equals("+0");
+                    long[] counts = new long[2];
+                    int[] firsts = {-1, -1};
+                    IntStream.range(0, count).parallel().forEach(i -> {
+                        int bits = (int) (base + (long) i * rg.stride());
+                        if (got[0][i] != got[1][i]) synchronized (counts) { counts[0]++; if (firsts[0] < 0) firsts[0] = i; }
+                        if (live) {
+                            float x = Float.intBitsToFloat(bits);
+                            if (Float.floatToRawIntBits(exp3(x)) != Float.floatToRawIntBits(DecodeAttention.exp(x)))
+                                synchronized (counts) { counts[1]++; if (firsts[1] < 0) firsts[1] = i; }
+                        }
+                    });
+                    gpuDiffer += counts[0];
+                    cpuDiffer += counts[1];
+                    n += count;
+                    if (firsts[0] >= 0 && firstGpu.equals("-")) {
+                        int bits = (int) (base + (long) firsts[0] * rg.stride());
+                        firstGpu = String.format(Locale.ROOT, "x 0x%08x: shipped 0x%08x, arm 3 0x%08x", bits, got[0][firsts[0]], got[1][firsts[0]]);
+                    }
+                    if (firsts[1] >= 0 && firstCpu.equals("-")) {
+                        float x = Float.intBitsToFloat((int) (base + (long) firsts[1] * rg.stride()));
+                        firstCpu = "x " + x + ": arm 3 " + exp3(x) + ", contract " + DecodeAttention.exp(x);
+                    }
+                }
+                boolean live = rg.name().startsWith("[-70") || rg.name().equals("+0");
+                report.append(String.format(Locale.ROOT, "C24-EXP3 %-22s | %,14d inputs | GPU shipped vs arm 3: %d differ%s | CPU arm 3 vs contract: %s%n",
+                        rg.name(), n, gpuDiffer, gpuDiffer > 0 ? " [" + firstGpu + "]" : "", live ? cpuDiffer + " differ" + (cpuDiffer > 0 ? " [" + firstCpu + "]" : "") : "n/a"));
+                if (gpuDiffer != 0) failures.add(rg.name() + ": GPU " + gpuDiffer + " differ " + firstGpu);
+                if (live && cpuDiffer != 0) failures.add(rg.name() + ": CPU " + cpuDiffer + " differ " + firstCpu);
+                if (n == 0) failures.add(rg.name() + ": no inputs swept");
+            }
+        } finally {
+            owned.forEach(GpuComputePipeline::close);
+        }
+        report.append(failures.isEmpty() ? "C24-EXP3 verdict: IDENTICAL (every input swept)\n" : "C24-EXP3 verdict: NOT IDENTICAL\n" + String.join("\n", failures) + "\n");
+        publish(report.toString(), "c24-exp3-identity.txt");
+        assertTrue(failures.isEmpty(), String.join("; ", failures));
     }
 
     // --- output ------------------------------------------------------------------------------------------------------
