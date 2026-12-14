@@ -15,17 +15,25 @@ if [[ "$backend" == lavapipe ]]; then
 fi
 
 primitive_args=(-B -ntp -pl dynamis-ml-kernels-gpu -am "${loader[@]}" "-D$property=true")
+# A filtered run (-Dtest=... -Dsurefire.failIfNoSpecifiedTests=false) that matches nothing passes Maven with 0 tests and
+# leaves the previous run's reports in place: each run touches a marker first, and tools/check_surefire_run.py counts
+# only the reports written after it (executed tests > 0, no failures or errors).
+marker=$(mktemp)
+trap 'rm -f "$marker"' EXIT
+fresh_mvn() { touch "$marker"; mvn "$@"; }
 routing=()
 if [[ "$mode" == fidelity ]]; then
   routing=("-Ddynamisgpu.routingTable=$backend")
 fi
-mvn "${primitive_args[@]}" "${routing[@]}" "-Dnn.gpu.backend=$fixed_backend" test
+fresh_mvn "${primitive_args[@]}" "${routing[@]}" "-Dnn.gpu.backend=$fixed_backend" test
+python3 tools/check_surefire_run.py "$marker" --all
 python3 tools/check_fixed_conformance.py "$backend"
 python3 tools/check_primitive_reports.py "$backend" "$mode"
 
 for variant in compact staged; do
-  mvn "${primitive_args[@]}" "-Dtest=$suite" -Dsurefire.failIfNoSpecifiedTests=false \
+  fresh_mvn "${primitive_args[@]}" "-Dtest=$suite" -Dsurefire.failIfNoSpecifiedTests=false \
     "-Ddynamisgpu.test.attention.$variant=true" test
+  python3 tools/check_surefire_run.py "$marker" "$suite"
 done
 # Which staged attention variants this job actually ran (MetalAttentionTest.listsTheStagedVariantsThisRunCompiles): under
 # shader validation the ones over half the threadgroup limit are replaced by their compact kernels, and this says so.
@@ -35,8 +43,9 @@ if [[ "$backend" == metal ]]; then
 fi
 
 if [[ "$backend" == moltenvk ]]; then
-  mvn "${primitive_args[@]}" -Dcompute.metal.required=true \
+  fresh_mvn "${primitive_args[@]}" -Dcompute.metal.required=true \
     -Dtest=CrossBackendPrimitivesTest -Dsurefire.failIfNoSpecifiedTests=false test
+  python3 tools/check_surefire_run.py "$marker" CrossBackendPrimitivesTest
 fi
 
 if [[ "$backend" == metal && "$mode" == fidelity ]]; then
@@ -46,8 +55,9 @@ fi
 # The reusable workflow holds the shared host benchmark lock for this invocation.
 if [[ "$mode" == fidelity && "$backend" != lavapipe ]]; then
   python3 "$DYNAMISGPU_TOOLS/benchmark-host-state.py"
-  mvn "${primitive_args[@]}" "-Dtest=${suite}#benchmark+m4MaxPreferredAttentionPipelines" -Dsurefire.failIfNoSpecifiedTests=false \
+  fresh_mvn "${primitive_args[@]}" "-Dtest=${suite}#benchmark+m4MaxPreferredAttentionPipelines" -Dsurefire.failIfNoSpecifiedTests=false \
     -Dgemm.benchmark=true -Ddynamisgpu.attention.fidelityGate=true test
+  python3 tools/check_surefire_run.py "$marker" "$suite"
   python3 - "$suite" <<'PYTHON'
 from pathlib import Path
 import sys
