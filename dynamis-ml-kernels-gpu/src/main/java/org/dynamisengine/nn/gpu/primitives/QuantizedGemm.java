@@ -126,14 +126,27 @@ public final class QuantizedGemm implements AutoCloseable {
     /** A, W, C and the residual must start on 16 bytes (the uint4 views). */
     static final int SKINNY1_ALIGNMENT = 16;
 
-    /** Whether an instance on a device with these capabilities and this mapping compiles the one-row entry ({@link #skinny1Mode}). */
-    static boolean skinny1Compiles(GpuCapabilities caps, int threads) {
+    /**
+     * The one-row entry's device preconditions, each required (the routing rule, the maintainer 2026-12-14 12:40: a fast
+     * route runs only on the backends where its conformance test runs, checks its preconditions and falls back to the
+     * generic kernel otherwise): native Metal; SIMD width 32, from the fingerprint's minimum and maximum subgroup size (the
+     * kernel's 32-thread column sets are subgroups); subgroup shuffle; 256-thread groups; and this instance's mapping the
+     * paired one (32 threads per output, not the 16 x 1 override). The call's own preconditions are {@link #path}'s.
+     */
+    static boolean skinny1Fits(Backend backend, GpuCapabilities caps, int threads) {
+        return backend == Backend.METAL && caps.minSubgroupSize() == LANES && caps.maxSubgroupSize() == LANES
+                && caps.shaderFeatures().contains(GpuCapabilities.SUBGROUP_SHUFFLE)
+                && caps.maxGroupThreads() >= 256 && caps.maxGroupSize().x() >= 256 && threads == LANES;
+    }
+
+    /** Whether an instance on this backend and device, with this mapping, compiles the one-row entry ({@link #skinny1Mode}). */
+    static boolean skinny1Compiles(Backend backend, GpuCapabilities caps, int threads) {
         return switch (skinny1Mode) {
             case "false" -> false;
-            case "force" -> threads == LANES || caps.minSubgroupSize() <= LANES && caps.maxSubgroupSize() >= LANES
-                    && caps.shaderFeatures().contains(GpuCapabilities.SUBGROUP_SHUFFLE);
-            // the paired mapping: the kernel's 32-thread column sets are subgroups
-            default -> threads == LANES;
+            // tests only: also where the reported subgroup sizes merely include 32 (MoltenVK), to run the SPIR-V
+            case "force" -> skinny1Fits(backend, caps, threads) || caps.minSubgroupSize() <= LANES && caps.maxSubgroupSize() >= LANES
+                    && caps.shaderFeatures().contains(GpuCapabilities.SUBGROUP_SHUFFLE) && caps.maxGroupThreads() >= 256;
+            default -> skinny1Fits(backend, caps, threads);
         };
     }
 
@@ -171,7 +184,7 @@ public final class QuantizedGemm implements AutoCloseable {
     private final Precision output;
     private final ParameterLayout layout;
     private final int threads;
-    /** Whether this instance takes the one-row entry where a call fits ({@link #skinny1Compiles}). */
+    /** Whether this instance takes the one-row entry where a call fits ({@link #skinny1Compiles}): FP16 input too. */
     private final boolean skinny1;
     private PipelineSet placeholders;
 
@@ -189,7 +202,7 @@ public final class QuantizedGemm implements AutoCloseable {
                 && caps.maxGroupCount().x() >= packedGroups(DOWN_SHAPE, 16).x() && caps.maxBufferBindings() >= 5;
         this.layout = ParameterLayout.of(GemmF16.KERNELS, kernel(Algorithm.SKINNY, Input.FP16, Precision.FP32));
         this.threads = threadsFor(caps);
-        this.skinny1 = input == Input.FP16 && algorithms.contains(Algorithm.SKINNY) && skinny1Compiles(caps, threads);
+        this.skinny1 = input == Input.FP16 && algorithms.contains(Algorithm.SKINNY) && skinny1Compiles(device.adapter().backend(), caps, threads);
     }
 
     /** This instance's thread mapping: threads per output of every quantized GEMV (32 paired, or 16). */
