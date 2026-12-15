@@ -35,11 +35,20 @@ comments = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 native_packages = re.compile(r"\b(?:org\.lwjgl\.|org\.dynamisengine\.gpu\.(?:metal|vulkan)\.)")
 gpu_import = re.compile(r"^\s*import\s+(?:static\s+)?(org\.dynamisengine\.gpu\.[\w.*]+);", re.M)
 violations = [f"{source}: declares a package owned by DynamisGPU" for source in reserved_declarations(root)]
+# Nothing to compare against, or nothing scanned, is a failure, never a PASS (guards fail closed).
+if not exports or not reserved_classes or not general_kernels:
+    violations.append(f"DynamisGPU {version}: {len(exports)} exported packages, {len(reserved_classes)} API classes, "
+                      f"{len(general_kernels)} kernels read from the bundle; expected some of each")
+modules = sorted(m.name for m in root.glob("dynamis-ml-kernels-*") if (m / "src/main").is_dir())
+if "dynamis-ml-kernels-gpu" not in modules:
+    violations.append(f"no dynamis-ml-kernels-gpu/src/main under {root} (modules found: {modules})")
+scanned = 0
 for module in root.glob("dynamis-ml-kernels-*"):
     gpu_code = module.name == "dynamis-ml-kernels-gpu"
     for source in (module / "src/main").rglob("*"):
         if not source.is_file():
             continue
+        scanned += 1
         reasons = []
         if source.suffix == ".java":
             code = comments.sub("", source.read_text())
@@ -57,6 +66,9 @@ for module in root.glob("dynamis-ml-kernels-*"):
             reasons.append("duplicates a general DynamisGPU kernel")
         for reason in reasons:
             violations.append(f"{source.relative_to(root)}: {reason}")
+if not scanned:
+    violations.append("no production source scanned")
 if violations:
     sys.exit("\n".join(violations))
-print(f"PASS: DynamisMLKernels kernel ownership against DynamisGPU {version}")
+print(f"PASS: DynamisMLKernels kernel ownership against DynamisGPU {version} ({scanned} sources; "
+      f"{len(reserved_classes)} API classes, {len(general_kernels)} kernels)")

@@ -61,7 +61,7 @@ def check_sources():
 
 
 def check_jars(jars):
-    problems = []
+    problems = [] if jars else ["no jars given"]
     expected = {name: (ROOT / name).read_bytes() for name in ("LICENSE", "THIRD-PARTY-NOTICES")}
     for jar in jars:
         with zipfile.ZipFile(jar) as z:
@@ -72,7 +72,11 @@ def check_jars(jars):
                     problems.append(f"{Path(jar).name} has no {entry}")
                 elif z.read(entry) != data:
                     problems.append(f"{Path(jar).name}: {entry} differs from the repository's {name}")
-            for entry in sorted(n for n in names if "/kernels-metal/" in n and n.endswith(".metal")):
+            metal = sorted(n for n in names if "/kernels-metal/" in n and n.endswith(".metal"))
+            # the GPU jars (classes and sources) carry the derived kernels; none found is a failure, not a pass
+            if Path(jar).name.startswith("dynamis-ml-kernels-gpu-") and not metal:
+                problems.append(f"{Path(jar).name} has no kernels-metal/*.metal entries")
+            for entry in metal:
                 project, copyright = source_of(entry.rsplit("/", 1)[-1])
                 if not carries_notice(z.read(entry).decode("utf-8"), copyright):
                     problems.append(f"{Path(jar).name}: {entry} does not carry {project}'s MIT notice")
