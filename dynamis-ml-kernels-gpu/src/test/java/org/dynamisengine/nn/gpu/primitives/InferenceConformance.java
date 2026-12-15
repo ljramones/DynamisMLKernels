@@ -495,6 +495,167 @@ abstract class InferenceConformance {
         }
     }
 
+    /**
+     * The sampler race's stress (phase3/sampler-race-2026-12-14.md, T2; the maintainer's rule of 2026-12-14 13:50): one
+     * sampler, many encodes in flight. Each command buffer draws one row of 128,256 logits into its own token: one of 8
+     * uploaded rows; greedy, T 0.8 over the whole vocabulary, top-k 40 and top-p 0.9 in turn, so consecutive draws
+     * differ and a draw that read another's settings would show; a position that moves every 32 draws. Phases of
+     * {@code n} draws each:
+     * <ol>
+     *   <li>depth d = 1, 2, 3, 4, 8, 32: at most d submissions outstanding, the oldest awaited first;</li>
+     *   <li>level 2's pattern (Level2Probe): batches of 16, each submitted before the previous batch is awaited;</li>
+     *   <li>fence-first, the engine's exposed interleaving forced: each command buffer also signals a fence to its
+     *       number; the host spins on that fence's value (no runtime poll) until the previous draw's command buffer has
+     *       signalled, then encodes the next draw at once, so the ring meets a slot past its fence that the runtime may
+     *       not have retired yet.</li>
+     * </ol>
+     * After a warm-up that sizes every slot, the phases run three times. Asserts: no exception; every token equals
+     * {@link Sampler#reference} (C2.7); the logits are unchanged; at most RING_SLOTS slots and no ring allocation after
+     * the warm-up; no fallback in the phases that always leave a slot free (d <= RING_SLOTS, fence-first); and the three
+     * repeats' tokens byte-identical. Prints the ring's counters per phase ({@code skipped}: slots passed over because
+     * the runtime hadn't retired them yet). {@code n} is 32 by default (CI runs this on lavapipe and under validation
+     * layers); {@code -Ddynamismlkernels.samplerStress.encodes=2000} is the full local stress.
+     */
+    @Test void samplerRingStressManyEncodesInFlight() {
+        int n = Integer.getInteger("dynamismlkernels.samplerStress.encodes", 32), vocab = 128256, uploaded = 8;
+        var shape = Sampler.Shape.of(1, vocab);
+        var r = new SplittableRandom(20261214);
+        var settings = new Sampler.Settings[] {Sampler.Settings.greedy(), new Sampler.Settings(0.8f, 0, 1f, 42),
+                new Sampler.Settings(1f, 40, 1f, 7), new Sampler.Settings(0.7f, 0, 0.9f, 9)};
+        float[][] rows = new float[uploaded][];
+        var expected = new java.util.HashMap<List<Integer>, Integer>();   // (row, settings, position) -> the CPU twin's token
+        int align = Math.max(4, device.capabilities().storageOffsetAlignment());
+        long stride = Math.ceilDiv(16L, align) * align;                   // each draw's token in its own aligned slot
+        var shared = new java.util.ArrayList<AutoCloseable>();
+        try (var sampler = Sampler.create(device)) {
+            var logits = new GpuBuffer[uploaded];
+            for (int i = 0; i < uploaded; i++) {
+                rows[i] = values(vocab, r, 6, Precision.FP32);
+                logits[i] = buffer(4L * vocab);
+                shared.add(logits[i]);
+                var b = logits[i];
+                int row = i;
+                run(e -> { e.upload(b, encode(rows[row], Precision.FP32)); return e.download(b); });
+            }
+            GpuFence fence;
+            try {
+                fence = device.fence();
+                shared.add(fence);
+            } catch (ComputeException e) {
+                if (e.code() != ComputeException.Code.UNSUPPORTED) throw e;
+                fence = null;
+            }
+            // draw i: row i % 8, settings i % 4, position 1000 + (i / 32) % 16; token at i * stride of the phase's buffer
+            java.util.function.IntFunction<Sampler.Draw> drawOf = i -> new Sampler.Draw(settings[i % settings.length], 1000 + (i / 32) % 16);
+            // warm-up: every slot takes every setting once (RING_SLOTS draws recorded before any is submitted), so later
+            // phases allocate nothing in the ring
+            try (var warm = buffer(stride * Sampler.RING_SLOTS)) {
+                for (var st : settings) {
+                    var encoders = new java.util.ArrayList<GpuCommandEncoder>();
+                    var subs = new java.util.ArrayList<GpuSubmission>();
+                    try {
+                        for (int k = 0; k < Sampler.RING_SLOTS; k++) {
+                            var e = device.encoder();
+                            encoders.add(e);
+                            try (var t = warm.slice(k * stride, 4)) { sampler.encode(e, logits[k], t, shape, List.of(new Sampler.Draw(st, 5))); }
+                        }
+                        for (var e : encoders) subs.add(device.queue().submit(e));
+                        for (var s : subs) assertTrue(s.await(WAIT));
+                    } finally {
+                        for (var s : subs) s.close();
+                        for (var e : encoders) e.close();
+                    }
+                }
+            }
+            var base = sampler.ringStats();
+            boolean ring = base.slots() > 0;   // a device without fences has no ring: every draw falls back
+            if (ring) assertEquals(Sampler.RING_SLOTS, base.slots(), "the warm-up filled the ring");
+            else assertNull(fence, "a device with fences has a ring");
+            var phases = new java.util.ArrayList<String>();
+            for (int d : new int[] {1, 2, 3, 4, 8, 32}) phases.add("depth-" + d);
+            phases.add("level2");
+            if (fence != null) phases.add("fence-first");
+            else System.out.println("sampler stress " + device.adapter().name() + ": no fences, so no ring and no fence-first phase");
+            int[][] repeats = new int[3][];
+            long fenceValue = 0;
+            for (int rep = 0; rep < repeats.length; rep++) {
+                var all = new int[phases.size() * n];
+                for (int p = 0; p < phases.size(); p++) {
+                    String phase = phases.get(p);
+                    var before = sampler.ringStats();
+                    try (var tokens = buffer(stride * n)) {
+                        var pending = new java.util.ArrayDeque<GpuSubmission>();
+                        try {
+                            int depth = phase.startsWith("depth-") ? Integer.parseInt(phase.substring(6)) : 0;
+                            for (int i = 0; i < n; i++) {
+                                if (depth > 0) {
+                                    while (pending.size() >= depth) { var s = pending.removeFirst(); assertTrue(s.await(WAIT)); s.close(); }
+                                } else if (phase.equals("level2") && i % 16 == 0) {
+                                    // the batch before last: everything but the 16 just submitted
+                                    while (pending.size() > 16) { var s = pending.removeFirst(); assertTrue(s.await(WAIT)); s.close(); }
+                                } else if (phase.equals("fence-first") && i > 0) {
+                                    long deadline = System.nanoTime() + WAIT.toNanos();
+                                    while (fence.value() < fenceValue) {   // the previous draw's command buffer has signalled
+                                        if (System.nanoTime() - deadline > 0) fail("draw " + (i - 1) + " did not signal within " + WAIT);
+                                        Thread.onSpinWait();
+                                    }
+                                }
+                                var e = device.encoder();
+                                try (var t = tokens.slice(i * stride, 4)) {
+                                    sampler.encode(e, logits[i % uploaded], t, shape, List.of(drawOf.apply(i)));
+                                } catch (RuntimeException | Error failure) {
+                                    e.close();
+                                    throw failure;
+                                }
+                                if (phase.equals("fence-first")) e.signal(fence, ++fenceValue);
+                                pending.addLast(device.queue().submit(e));
+                                if (phase.equals("fence-first")) {
+                                    // retire only what came before the previous draw: that one stays for the next draw to meet
+                                    while (pending.size() > 2) { var s = pending.removeFirst(); assertTrue(s.await(WAIT)); s.close(); }
+                                }
+                            }
+                            while (!pending.isEmpty()) { var s = pending.removeFirst(); assertTrue(s.await(WAIT)); s.close(); }
+                        } finally {
+                            for (var s : pending) s.close();
+                        }
+                        var got = ByteBuffer.wrap(run(e -> e.download(tokens))).order(ByteOrder.LITTLE_ENDIAN);
+                        for (int i = 0; i < n; i++) {
+                            var draw = drawOf.apply(i);
+                            int row = i % uploaded;
+                            int want = expected.computeIfAbsent(List.of(row, i % settings.length, draw.position()),
+                                    key -> Sampler.reference(rows[row], 0, vocab, draw));
+                            int token = got.getInt((int) (i * stride));
+                            assertEquals(want, token, phase + ", repeat " + rep + ", draw " + i + ": the CPU twin's token");
+                            all[p * n + i] = token;
+                        }
+                    }
+                    var after = sampler.ringStats();
+                    System.out.printf("sampler stress %s repeat %d %s: %d draws; ring %s (this phase: skipped %d, fallbacks %d)%n",
+                            device.adapter().name(), rep, phase, n, after, after.skipped() - before.skipped(), after.fallbacks() - before.fallbacks());
+                    if (ring) {
+                        assertEquals(Sampler.RING_SLOTS, after.slots(), phase);
+                        assertEquals(base.allocations(), after.allocations(), phase + ": the ring allocates nothing after the warm-up");
+                        boolean slotAlwaysFree = phase.equals("fence-first") || (phase.startsWith("depth-") && Integer.parseInt(phase.substring(6)) <= Sampler.RING_SLOTS);
+                        if (slotAlwaysFree) assertEquals(before.fallbacks(), after.fallbacks(), phase + ": a slot is always free, so no fallback");
+                    }
+                }
+                for (int i = 0; i < uploaded; i++) {
+                    var b = logits[i];
+                    assertArrayEquals(encode(rows[i], Precision.FP32), run(e -> e.download(b)), "repeat " + rep + ": logits row " + i + " unchanged");
+                }
+                repeats[rep] = all;
+            }
+            for (int rep = 1; rep < repeats.length; rep++) assertArrayEquals(repeats[0], repeats[rep], "repeat " + rep + "'s tokens equal repeat 0's");
+            var end = sampler.ringStats();
+            System.out.printf("sampler stress %s VERDICT: %d phases x %d draws x %d repeats, every token the CPU twin's, repeats byte-identical; ring %s%n",
+                    device.adapter().name(), phases.size(), n, repeats.length, end);
+        } finally {
+            for (int i = shared.size() - 1; i >= 0; i--) {
+                try { shared.get(i).close(); } catch (Exception e) { throw new IllegalStateException(e); }
+            }
+        }
+    }
+
     @Test void restrictedSamplingHonorsTiesAndPartialChunks() {
         int vocab = 65549, rows = 5;
         var shape = new Sampler.Shape(rows, vocab, vocab + 11);
