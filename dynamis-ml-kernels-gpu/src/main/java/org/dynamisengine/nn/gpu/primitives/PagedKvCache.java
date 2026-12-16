@@ -458,6 +458,30 @@ public final class PagedKvCache implements AutoCloseable {
     }
 
     /**
+     * The operands of a KV write that another kernel performs (Phase 3, 2026-12-14: the RoPE + KV-write fold,
+     * {@link QuantizedGemm#encodeRopeKv} and {@link RopeKv}): layer {@code layer}'s pools, a retained view of the
+     * sequence's page table (closed by {@link #close}), the geometry, and the reservation {@code kv_write}'s guard uses.
+     */
+    record FusedWrite(GpuBuffer keys, GpuBuffer values, GpuBuffer table, int kvHeads, int headDim, int pageSize, int reservedTokens)
+            implements AutoCloseable {
+        @Override public void close() { table.close(); }
+    }
+
+    /**
+     * {@link #write}'s checks and copy-on-write for {@code tokens} tokens at {@code position ..} of {@code s} (reserved),
+     * recorded on {@code encoder}, without its dispatch: the caller binds the result in a kernel that stores the keys and
+     * values as {@code kv_write} does, records that dispatch next, then closes the result.
+     */
+    synchronized FusedWrite fusedWrite(GpuCommandEncoder encoder, int layer, Sequence s, int position, int tokens) {
+        live(s);
+        layerIndex(layer);
+        if (position < 0 || tokens <= 0 || (long) position + tokens > s.tokens)
+            throw new IllegalArgumentException("positions " + position + " + " + tokens + " are not reserved (" + s.tokens + " tokens)");
+        detachSharedPages(encoder, s, position / config.pageSize(), Math.ceilDiv(position + tokens, config.pageSize()));
+        return new FusedWrite(keys[layer], values[layer], table(s), config.kvHeads(), config.headDim(), config.pageSize(), s.tokens);
+    }
+
+    /**
      * The table of a decode batch (1.11.1): a header of (tokens, page offset) per sequence, then every sequence's
      * pages. It is kept, immutable, while the batch and its sequences' tokens and pages are unchanged, so the layers of
      * a step share it; a retained view, as {@link #table(Sequence)}.

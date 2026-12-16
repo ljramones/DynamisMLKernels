@@ -49,6 +49,26 @@ Contract v2 fixes the summation orders of the inference kernels, so outputs depe
 | C2.7 Sampler | Gumbel-max keyed on (seed, absolute position, token id), software exp and log, sums left to right over the sorted candidates; top-p without top-k over the 1,024 most likely tokens. Masks and bias apply to the raw logits before scaling by 1/T (l' = fl(l + bias), then −∞ where masked; Phase 2b implements them). | `Sampler` |
 | C2.8 Fast exact mode | In reproducible mode: C2.1 SKINNY to 16 rows and TILED above, software SiLU/GELU epilogues, fixed norms (`fixedRsqrt`), C2.4, the fixed-order flash and combine for prompts, C2.7. The same bits on Metal, MoltenVK and lavapipe. | "Fast exact mode" |
 
+## Fast routes (Phase 3)
+
+**The routing rule** (the maintainer, 2026-12-14). A fast route runs only on the backends where its conformance test
+runs. It checks each of its preconditions: the backend (native Metal), SIMD width 32 (the device fingerprint's minimum
+and maximum subgroup size), and the call's shape and alignment. When any one fails, the call falls back to the generic
+kernel, which gives the same bits. `FastRouteRefusalTest` refuses each precondition alone on a recording device with a
+chosen backend and fingerprint, and asserts that the generic kernel is dispatched. It needs no GPU, so it runs in every
+build.
+
+| Fast route | Generic kernel | Device preconditions | Call preconditions | Switch | Equality test |
+|---|---|---|---|---|---|
+| `Norms`: `norm_rms_fast_*` | `norm_*` | native Metal; SIMD width 32; subgroup basic and shuffle; 256-thread groups | RMSNorm, no residual, n ≤ 4,096 | `-Ddynamismlkernels.norms.fast=false` | `InferenceConformance.fastRmsNormEqualsThePortableKernel` |
+| `QuantizedGemm`: `gemm_q_skinny1g_*` (default) or `gemm_q_skinny1_*` | `gemm_q_skinny*` | native Metal; SIMD width 32; subgroup shuffle; 256-thread groups; the paired mapping (not the 16 × 1 override) | FP16 activations; one row of one matrix; Q4_K or Q6_K; n % 16 == 0, k % 1024 == 0; no bias, activation or gate; A, W, C and the residual on 16 bytes; SKINNY's group-memory tree (no forced variant) | `-Ddynamismlkernels.skinny1=false`; `-Ddynamismlkernels.skinny1.geometry=false` picks `gemm_q_skinny1_*` | `QuantizedConformance.skinny1EqualsTheGenericSkinny` (both geometries), `CodegenHandPortProbe#equality` |
+
+- **`force` (tests only):** each switch also takes `force`. It compiles the route on devices whose reported subgroup
+  sizes merely include 32 (MoltenVK reports 4 to 32), to run its SPIR-V where the hardware's subgroups are 32 wide. The
+  call preconditions still apply.
+- **Where each route has run:** the equality tests run on Metal (with and without the validation layers) and, forced,
+  on MoltenVK. In default mode both routes are refused on MoltenVK and lavapipe, where the equality tests skip.
+
 ## `GemmF16`: the GEMM family
 
 `C = epilogue(alpha * op(A) * op(B) + beta * C)`:
@@ -407,6 +427,62 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
     - **Override:** `dynamismlkernels.gemv.threads` (16 or 32).
     - **Speed:** on the 40-core M4 Max, 4K decode is 0.5–1.3% slower than 0.1.x across three measurements (0.5% for the shipped build), concentrated in SKINNY and
       packed K/V. 16 × 1 was 2.4% slower, 8 × 2 5.9%, and a software-pipelined paired shuffle 1.8% (Phase 2a W1).
+  - **One-row entry** (Phase 3, 2026-12-14): two kernels give SKINNY's bits at one row, in both modes.
+    - **`gemm_q_skinny1_{q4k,q6k}[_h]`** (`gemm_q_skinny1_body.slang`) runs m = 1 of one matrix on native Metal with
+      SIMD width 32 and the paired mapping ([Fast routes](#fast-routes-phase-3)). The other conditions are Q4_K or Q6_K
+      weights, n % 16 == 0 and
+      k % 1024 == 0, and no bias, activation or gate (the residual, alpha and beta are kept). A, W, C and the residual
+      must start on 16 bytes. This covers the engine's single-row q, o (with the residual), stacked q|k|v, up and head
+      GEMVs.
+      - It keeps the generic kernel's mapping, tree, barriers and store, and its six slots and parameter block, so a
+        replay edits it as it does SKINNY. Rebound regions must stay on 16 bytes.
+      - Only the code differs. A and W are read through 16-byte views, and the scale decode stays in registers. Each
+        unit is straight-line, the residual is a specialization constant, and K is a run-time loop bound.
+      - **Launch geometry** (Phase 3 item 4): by default the entry runs llama.cpp's mul_mv grid,
+        `gemm_q_skinny1g_{q4k,q6k}[_h]`. Groups are 64 threads (2 column sets of 2 columns), so there are n / 4 of
+        them. The fixed tree runs as subgroup shuffles with the same adds, without group memory or barriers.
+        `-Ddynamismlkernels.skinny1.geometry=false` runs the 256-thread entry with the group-memory tree. Both give the
+        same bits.
+    - **`gemm_q_skinny*`** runs every other case and every other device. The fixed packed K/V and down kernels still
+      come first on the fixed-dispatch route.
+    - **Disabling:** `-Ddynamismlkernels.skinny1=false` runs the generic SKINNY everywhere. The dispatch label tells the
+      kernels apart: `qgemm.skinny1g.q4k` or `.q6k` (llama.cpp's geometry), `qgemm.skinny1.q4k` or `.q6k`, and the
+      generic `qgemm.skinny`.
+    - **Verified:** `QuantizedConformance.skinny1EqualsTheGenericSkinny` compares the two byte for byte. It covers the
+      engine's shapes, both launch geometries, FP16 and FP32 C, both modes and the fallback cases.
+      `CodegenHandPortProbe#equality` also compares the entry with the hand-written MSL port at the o shape.
+  - **The RoPE + KV-write fold** (Phase 3, 2026-12-14; `QuantizedGemm.encodeRopeKv`, `RopeKv`): a one-row projection
+    whose rows are q rows, then k rows, then v rows (`RopeKv.Rows`; any may be zero) rotates its q rows into a queries
+    buffer and stores its rotated k rows and its v rows in a `PagedKvCache` layer at a sequence's position
+    (`RopeKv.Target`), in its own epilogue. The bits are those of the projection, then `Rope.encode` (interleaved,
+    rotaryDim = headDim) and `PagedKvCache.write`: the value rounded to C's type, the same table element, two products
+    and an unfused add per output, one FP16 rounding, the same pool addresses, the same reports.
+    - **`gemm_rope_kv1_{q4k,q6k}[_h]`** (`gemm_q_skinny1_body.slang`, `ROPE_KV`) where the instance takes the one-row
+      entry: lane 0 of a column set holds both columns of a RoPE pair. Slots: A, W, C, then positions, table, K pool,
+      V pool, page table, errors.
+    - **`gemm_q#k_kv_fold`** (`gemm_q_packed_single.slang`, `KV_FOLD`) where the fixed-dispatch instance takes the
+      packed K/V kernel, for k alone (`FOLD_VALUES` 0) or v alone (1): the pair's two rows meet in group memory.
+    - **Preconditions** (the routing rule: a fast route runs only where its conformance test runs). `supportsRopeKv`
+      says whether a call folds; where any precondition fails it answers false, `encodeRopeKv` throws UNSUPPORTED, and
+      the caller runs the projection, `Rope.encode` and `PagedKvCache.write` (the engine does so per layer):
+      - the device: native Metal, with 32-wide SIMD groups and subgroup shuffle in the device fingerprint
+        (`QuantizedGemm.ropeKvDeviceFits`; `-Ddynamismlkernels.skinny1=force`, for tests only, also admits a device whose
+        subgroup sizes include 32, which is how the conformance test runs the one-row fold on MoltenVK);
+      - the switch: `-Ddynamismlkernels.fold` not `false`;
+      - the instance: FP16 activations; SKINNY for the shape; the one-row fold where the instance takes the one-row
+        entry (the paired mapping), the packed fold where it takes the fixed packed K/V kernel (k or v alone, 1,024 x
+        4,096, M4 Max);
+      - the weights: Q4_K or Q6_K, n % 16 == 0 and k % 1024 == 0 (the one-row entry's);
+      - the operands: A and W on 16 bytes, and the queries too when there are q rows (the one-row fold); the
+        interleaved layout (a split-halves pair spans groups); a table rotating whole heads of the cache's dimension; q
+        rows in whole heads; k and v rows each zero or the cache's KV heads times its head dimension, all rows covering W.
+      - Tested per precondition: `RopeKvRoutingTest` (the fingerprint cases) and
+        `RopeKvConformance#foldIsRefusedWhereAPreconditionFails` (each one failing against a control that folds, on
+        each device; every call refused off the fold's devices).
+    - **The fallback, `rope_kv_write`** (`RopeKv.encode`): one dispatch after any projections, for any token count of one
+      sequence and either layout, with the same bits.
+    - **Verified:** `RopeKvConformance` compares the rotated queries and every byte of both layers' pools with the
+      separate dispatches (FP16 and FP32 C, both modes, both packed mappings, page edges, NaN and error paths).
   - **Checks:** every mapping must equal the order's CPU twin bit for bit (`C21OrderTest`,
     `QuantizedConformance#skinnyEveryMappingEqualsTheC21Order`, and the fixed-kernel tests in every mapping). That
     lets a mapping change without re-qualifying the order.
@@ -433,6 +509,25 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
   the multiply, and retains the gate epilogue’s existing SiLU accuracy contract. Inputs and
   packed weights need 16-byte alignment. Use the two ordinary calls for other shapes, devices,
   or when the required reduction order is TILED. The paired timing used the 40-core M4 Max.
+  - **Groupings (Phase 3 item C):** `-Ddynamismlkernels.upgate.variant` selects how the outputs are grouped, a thread
+    mapping outside the contract: every grouping gives each output's bits unchanged. The default is `g1c`
+    (`gemm_q4k_fused_up_gate_g1c`): 1 output per 32-thread group, with the 16-accumulator tree in a 4 KiB group-memory
+    array, larger than the group uses, which caps the groups resident per core. Fewer outputs are in flight, so the
+    weight reads in flight span a narrower address window. `base` is the kernel shipped before it,
+    `gemm_q4k_fused_up_gate`: 8 outputs per 256-thread group. `g2c` takes 2 outputs per 64-thread group with an 8 KiB
+    array; `g2` takes 2 per 64-thread group with the tree as subgroup shuffles and no cap. The variants come from
+    `gemm_q4k_fused_up_gate_body.slang`: the shipped unit loop, each output's 32 threads one subgroup, the tree's adds
+    unchanged. A variant runs only on native Metal with 32-wide subgroups and shuffle (the paired mapping) and within
+    the device's group limits; otherwise `base` runs. Every grouping keeps the dispatch label
+    `qgemm.skinny.q4k.fused-up-gate`.
+  - **Measured** (2026-12-14, standalone, unprofiled, command-buffer timestamps, 2 x 14336 x 4096 Q4_K, 32 cold weight
+    copies, 300 interleaved rounds, M4 Max): `base` 137.4 us per call (481 GB/s), `g2` 136.1 (+1.0%), `g1c` 132.2
+    (+3.6%, 500 GB/s), `g2c` 132.3 (+3.5%); the A/A pair differed by 0.04%.
+  - **Verified:** `QuantizedConformance.fusedFfnMatchesDependentSkinnyWithRoundedUp` compares every grouping's FP16
+    output with the dependent SKINNY pair's, byte for byte, in both mappings. `QuantizedMatrixTest` checks that each
+    precondition refuses a variant. `MetalQuantizedTest.fusedUpGateGroupingsGiveTheC21SumsInFp32` runs
+    each grouping's test probe (`src/test/slang/ug_sums_*`: the body storing both FP32 sums), and compares the sums
+    with SKINNY's FP32 output on all 14,336 rows and with the CPU twin on 64 rows.
 - **Decode, measured** (`-Dquant.decode=true`): M4 Max, m = 1, GPU time per product (1.9.1).
   - **Method:** the quantized weights rotate through copies over 256 MiB, so the system cache cannot serve them.
     Each figure is the best of rounds of about 20 ms, after a warm-up round.
@@ -472,6 +567,20 @@ try (var norms = Norms.create(device, Precision.FP16, Precision.FP16)) {
   tree over the group's 256 threads.
 - **Accuracy:** h is exact. y is bounded, because rsqrt and the division by n are the device's (`Norms.exact`, in
   double, is what tests check against).
+- **Kernels** (Phase 3, 2026-12-14): two kernels give the same bits, in both modes.
+  - **`norm_rms_fast_*`** (`norm_rms_fast_body.slang`) runs RMSNorm without a residual, rows of at most 4,096, on native
+    Metal with SIMD width 32 and shuffles ([Fast routes](#fast-routes-phase-3)). This covers the engine's decode and
+    prefill norms.
+    - Each thread issues all of its loads of x and w up front and keeps the values in registers, so x is read once.
+    - The fixed tree takes one group barrier instead of eleven. Levels 128, 64 and 32 run in registers and levels 16
+      to 1 as shuffles, with the same pairs.
+    - At m = 1, D = 4096 the hand prototype of this code ran in 2.3 µs per call in a dependent chain, against 7.0 µs for
+      `norm_*`.
+  - **`norm_*`** (`norm_body.slang`) runs every other case and every other device (MoltenVK and lavapipe report other
+    subgroup sizes).
+  - **Disabling:** `-Ddynamismlkernels.norms.fast=false` runs `norm_*` everywhere.
+  - **Verified:** `InferenceConformance.fastRmsNormEqualsThePortableKernel` compares the two byte for byte for every
+    type pair and both modes.
 
 ### `Rope`
 

@@ -266,6 +266,271 @@ abstract class QuantizedConformance {
         });
     }
 
+    /** One call of {@link #skinny1EqualsTheGenericSkinny}: its operands' layout and the path the one-row instance takes. */
+    record OneRowCase(String name, Format format, GemmF16.Shape shape, GemmF16.Epilogue epilogue, int aOffset, int wOffset,
+            int cOffset, int rOffset, boolean raw, int aStyle, QuantizedGemm.Path expect) {
+        OneRowCase(String name, Format format, GemmF16.Shape shape, GemmF16.Epilogue epilogue, boolean raw, int aStyle, QuantizedGemm.Path expect) {
+            this(name, format, shape, epilogue, 0, 0, 0, 0, raw, aStyle, expect);
+        }
+    }
+
+    static GemmF16.Shape row(int n, int k) { return GemmF16.Shape.ofTransposedB(1, n, k, 1, 0); }
+
+    /**
+     * Phase 3 (2026-12-14): QuantizedGemm's one-row SKINNY entry (gemm_q_skinny1_*, {@link QuantizedGemm.Path#SKINNY1})
+     * gives the generic SKINNY's bits (gemm_q_skinny_*), byte for byte, FP16 and FP32 C, default and fast exact mode:
+     * <ul>
+     *   <li>the engine's single-row shapes: q and o 4096 x 4096 Q4_K, o with the residual, the stacked q|k|v 6144 x 4096
+     *       Q4_K, the head 128256 x 4096 Q6_K, k and v 1024 x 4096 in both formats, up 14336 x 4096, down 4096 x 14336 with
+     *       the residual in both formats (the AUTO instance: the fixed-dispatch one takes the packed kernels there);
+     *   <li>edges it takes: one group of one step (16 x 1024), alpha and beta with C read, the residual on and off, and
+     *       every region at a non-zero 16-byte offset;
+     *   <li>calls that must fall back to the generic kernel, checked by path and compared too: odd n, n and k off their
+     *       multiples, two rows, a batch, a bias, an activation, Q5_K and Q4, and A, W, C or the residual off 16 bytes
+     *       (dispatched where the device binds 4-byte offsets, else the path alone: Metal and MoltenVK can't bind them).
+     * </ul>
+     * Weights are quantized (awkward blocks) or raw random bytes (every code, high bit and scale byte random, d and dmin
+     * random finite halves of either sign with zeros and subnormals); activations Gaussian, uniform or wide-range with
+     * signed zeros and subnormals. C starts as distinct NaN patterns where beta is 0, so an unwritten element can't match;
+     * small cases are also checked against the CPU twin (QuantizedGemm.reference, SKINNY). Skipped where the device doesn't
+     * take the entry (-Ddynamismlkernels.skinny1=force runs it on MoltenVK, whose reported subgroup sizes include 32).
+     */
+    @Test void skinny1EqualsTheGenericSkinny() {
+        String saved = QuantizedGemm.skinny1Mode;
+        var in = GemmF16.Input.FP16;
+        Precision[] outs = {Precision.FP16, Precision.FP32};
+        // the one-row entry in both launch geometries (Phase 3 item 4: llama.cpp's 64-thread grid; the 256-thread one)
+        String savedGeometry = QuantizedGemm.skinny1GeometryMode;
+        String[] geometries = {"true", "false"};
+        var ones = new QuantizedGemm[geometries.length][4];
+        var generic = new QuantizedGemm[4];
+        try {
+            for (int i = 0; i < 4; i++) {
+                var out = outs[i / 2];
+                var options = new KitOptions(i % 2 == 1, false);
+                for (int g = 0; g < geometries.length; g++) {
+                    QuantizedGemm.skinny1GeometryMode = geometries[g];
+                    try {
+                        ones[g][i] = options.call(() -> QuantizedGemm.create(device, in, out));
+                    } finally {
+                        QuantizedGemm.skinny1GeometryMode = savedGeometry;
+                    }
+                    assertEquals(g == 0, ones[g][i].skinny1Geometry(), "the instance's launch geometry");
+                }
+                QuantizedGemm.skinny1Mode = "false";
+                try {
+                    generic[i] = options.call(() -> QuantizedGemm.create(device, in, out));
+                } finally {
+                    QuantizedGemm.skinny1Mode = saved;
+                }
+                assertFalse(generic[i].skinny1Route(), "the generic instance never takes the one-row entry");
+            }
+            Assumptions.assumeTrue(ones[0][0].skinny1Route(), "the one-row SKINNY entry doesn't run on " + device.adapter().name());
+            var caps = device.capabilities();
+            int align = Math.max(16, caps.storageOffsetAlignment());
+            var none = GemmF16.Epilogue.NONE;
+            var res = none.withResidual();
+            var s1 = QuantizedGemm.Path.SKINNY1;
+            var sk = QuantizedGemm.Path.SKINNY;
+            var cases = new java.util.ArrayList<>(List.of(
+                    new OneRowCase("q / o", Format.Q4K, row(4096, 4096), none, false, 0, s1),
+                    new OneRowCase("o + residual", Format.Q4K, row(4096, 4096), res, true, 1, s1),
+                    new OneRowCase("stacked q|k|v", Format.Q4K, row(6144, 4096), none, true, 0, s1),
+                    new OneRowCase("head", Format.Q6K, row(128256, 4096), none, true, 0, s1),
+                    new OneRowCase("k / v Q4_K", Format.Q4K, row(1024, 4096), none, false, 2, s1),
+                    new OneRowCase("v Q6_K", Format.Q6K, row(1024, 4096), none, false, 1, s1),
+                    new OneRowCase("up", Format.Q4K, row(14336, 4096), none, true, 2, s1),
+                    new OneRowCase("down Q4_K + residual", Format.Q4K, row(4096, 14336), res, true, 1, s1),
+                    new OneRowCase("down Q6_K + residual", Format.Q6K, row(4096, 14336), res, false, 0, s1),
+                    new OneRowCase("one group, one step, alpha and beta", Format.Q4K, GemmF16.Shape.ofTransposedB(1, 16, 1024, -0.5f, 0.75f), none, true, 1, s1),
+                    new OneRowCase("Q6_K alpha, beta and residual", Format.Q6K, GemmF16.Shape.ofTransposedB(1, 32, 2048, 2f, -1f), res, true, 1, s1),
+                    new OneRowCase("Q4_K at 16-byte offsets", Format.Q4K, row(48, 3072), res, align, 2 * align, align, 3 * align, true, 1, s1),
+                    new OneRowCase("Q6_K at 16-byte offsets", Format.Q6K, row(48, 3072), res, 3 * align, align, 2 * align, align, false, 2, s1),
+                    new OneRowCase("odd n", Format.Q4K, row(4095, 4096), res, true, 1, sk),
+                    new OneRowCase("n % 16 = 8", Format.Q6K, row(40, 4096), none, true, 0, sk),
+                    new OneRowCase("k % 1024 = 256, Q4_K", Format.Q4K, row(64, 4352), none, true, 1, sk),
+                    new OneRowCase("k = 512, Q6_K", Format.Q6K, row(64, 512), res, false, 0, sk),
+                    new OneRowCase("two rows", Format.Q4K, GemmF16.Shape.ofTransposedB(2, 64, 4096, 1, 0), none, true, 1, sk),
+                    new OneRowCase("a batch of two", Format.Q6K, row(64, 4096).withBatch(2, 4096, 0, 64), none, true, 1, sk),
+                    new OneRowCase("bias", Format.Q4K, row(64, 4096), none.withBias(GemmF16.Epilogue.Bias.COLUMN), true, 0, sk),
+                    new OneRowCase("SiLU", Format.Q6K, row(64, 4096), none.withActivation(GemmF16.Epilogue.Activation.SILU), true, 0, sk),
+                    new OneRowCase("Q5_K", Format.Q5K, row(64, 4096), none, true, 1, sk),
+                    new OneRowCase("Q4", Format.Q4, row(64, 4096), none, false, 1, sk)));
+            // regions off 16 bytes: dispatched where the device binds 4-byte offsets, else (Metal and MoltenVK report a
+            // coarser storage offset alignment, so no such region can be bound there) the path is checked alone
+            cases.add(new OneRowCase("A on 4 bytes", Format.Q4K, row(64, 4096), none, 4, 0, 0, 0, true, 1, sk));
+            cases.add(new OneRowCase("W on 4 bytes", Format.Q6K, row(64, 4096), none, 0, 4, 0, 0, true, 1, sk));
+            cases.add(new OneRowCase("C on 4 bytes", Format.Q4K, row(64, 4096), res, 0, 0, 4, 0, true, 1, sk));
+            cases.add(new OneRowCase("residual on 4 bytes", Format.Q6K, row(64, 4096), res, 0, 0, 0, 4, true, 1, sk));
+            int compared = 0, twins = 0, pathOnly = 0;
+            long seed = 20261214;
+            for (var cs : cases) {
+                var s = cs.shape();
+                var w = new QuantizedMatrix(cs.format(), cs.format().kQuant() ? 256 : 32, s.n(), s.k());
+                var r = new SplittableRandom(seed++);
+                byte[] packed = cs.raw() ? rawWeights(w, r) : quantizedWeights(w, r);
+                short[] a = skinny1Activations((int) s.aElements(), cs.aStyle(), r);
+                int cLen = (int) s.cElements();
+                float[] c0 = halfValues(cLen, r), residual = halfValues(cLen, r), bias = halfValues(s.n(), r);
+                boolean small = (long) s.n() * s.k() <= 1 << 20;
+                try (var ga = buffer(cs.aOffset() + 2L * a.length + 16); var gw = buffer(cs.wOffset() == 0 ? packed.length : cs.wOffset() + packed.length + 16L)) {
+                    try (var e = device.encoder()) {
+                        e.upload(ga, placed(cs.aOffset(), halfBytes(a), ga.bytes()));
+                        e.upload(gw, cs.wOffset() == 0 ? packed : placed(cs.wOffset(), packed, gw.bytes()));
+                        try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                    }
+                    for (int i = 0; i < 4; i++) {
+                        var out = outs[i / 2];
+                        int width = out.bytes();
+                        String what = cs.name() + " (" + w + ", " + s.m() + "x" + s.n() + "x" + s.k() + " batch " + s.batch() + ", " + cs.epilogue() + "), "
+                                + out + (i % 2 == 1 ? " fast exact" : " default");
+                        byte[] cBytes = width == 4 ? bytes(c0) : halfBytes(toHalves(c0));
+                        byte[] rBytes = width == 4 ? bytes(residual) : halfBytes(toHalves(residual));
+                        byte[] bBytes = width == 4 ? bytes(bias) : halfBytes(toHalves(bias));
+                        // regions of whole words; only the first cLen elements of C are compared
+                        long cRegion = ((long) width * cLen + 3) & ~3L, bRegion = ((long) width * s.n() + 3) & ~3L;
+                        for (int g = 0; g < geometries.length; g++) {
+                        var one = ones[g][i];
+                        // the one-row entry's path in this instance's geometry
+                        var expectOne = cs.expect() == s1 && one.skinny1Geometry() ? QuantizedGemm.Path.SKINNY1G : cs.expect();
+                        String whatG = what + (one.skinny1Geometry() ? ", geometry 64" : ", geometry 256");
+                        try (var gc1 = buffer(cs.cOffset() + cBytes.length + 16L); var gc2 = buffer(cs.cOffset() + cBytes.length + 16L);
+                             var gr = buffer(cs.rOffset() + rBytes.length + 16L); var gb = buffer(bBytes.length + 16L);
+                             var av = ga.slice(cs.aOffset(), 2L * a.length); var wv = gw.slice(cs.wOffset(), packed.length);
+                             var cv1 = gc1.slice(cs.cOffset(), cRegion); var cv2 = gc2.slice(cs.cOffset(), cRegion);
+                             var rv = gr.slice(cs.rOffset(), cRegion); var bv = gb.slice(0, bRegion)) {
+                            var ep = cs.epilogue();
+                            GpuBuffer biasArg = ep.bias() == GemmF16.Epilogue.Bias.NONE ? null : bv, resArg = ep.residual() ? rv : null;
+                            assertEquals(expectOne, one.path(av, w, wv, cv1, s, ep, resArg), whatG + ": the one-row instance's path");
+                            assertEquals(QuantizedGemm.Path.SKINNY, generic[i].path(av, w, wv, cv2, s, ep, resArg), whatG + ": the generic instance's path");
+                            int bind = caps.storageOffsetAlignment();
+                            if (cs.aOffset() % bind != 0 || cs.wOffset() % bind != 0 || cs.cOffset() % bind != 0 || cs.rOffset() % bind != 0) {
+                                pathOnly++;
+                                continue;
+                            }
+                            byte[] got1, got2;
+                            try (var e = device.encoder()) {
+                                if (s.beta() == 0) {
+                                    // distinct NaN fills: an element either kernel leaves unwritten can't match
+                                    e.fill(gc1, width == 4 ? 0x7FC00001 : 0x7E017E01).fill(gc2, width == 4 ? 0x7F800002 : 0x7C027C02);
+                                } else {
+                                    byte[] init = placed(cs.cOffset(), cBytes, gc1.bytes());
+                                    e.upload(gc1, init).upload(gc2, init);
+                                }
+                                e.upload(gr, placed(cs.rOffset(), rBytes, gr.bytes())).upload(gb, placed(0, bBytes, gb.bytes()));
+                                one.encode(e, av, w, wv, cv1, s, ep, biasArg, null, resArg);
+                                generic[i].encode(e, av, w, wv, cv2, s, ep, biasArg, null, resArg);
+                                var d1 = e.download(cv1);
+                                var d2 = e.download(cv2);
+                                try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                                got1 = d1.bytes();
+                                got2 = d2.bytes();
+                            }
+                            int first = -1;
+                            for (int j = 0; j < width * cLen && first < 0; j++) if (got1[j] != got2[j]) first = j / width;
+                            assertEquals(-1, first, whatG + ": differs from the generic SKINNY first at element " + first);
+                            compared++;
+                            if (small && cs.expect() == s1) {
+                                // and the CPU twin of the C2.1 order
+                                String what1 = whatG;
+                                var elements = GemmF16.Elements.fp16(a);
+                                var bb = ByteBuffer.wrap(got1).order(ByteOrder.LITTLE_ENDIAN);
+                                if (width == 4) {
+                                    float[] expect = c0.clone();
+                                    QuantizedGemm.reference(QuantizedGemm.Algorithm.SKINNY, elements, w, packed, expect, s, ep, bias, null, residual);
+                                    for (int j = 0; j < cLen; j++)
+                                        assertEquals(Float.floatToRawIntBits(expect[j]), bb.getInt(4 * j), what1 + ": the CPU twin at " + j);
+                                } else {
+                                    short[] expect = toHalves(c0);
+                                    QuantizedGemm.referenceF16(QuantizedGemm.Algorithm.SKINNY, elements, w, packed, expect, s, ep, toHalves(bias), null, toHalves(residual));
+                                    for (int j = 0; j < cLen; j++) assertEquals(expect[j], bb.getShort(2 * j), what1 + ": the CPU twin at " + j);
+                                }
+                                twins++;
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+            assertEquals(geometries.length * 4 * cases.size(), compared + pathOnly);
+            assertTrue(twins >= geometries.length * 4 * 4, "the CPU twin checked the small cases the entry takes");
+            long taken = cases.stream().filter(c -> c.expect() == s1).count();
+            System.out.println("SKINNY1-EQUALITY " + device.adapter().name() + " (" + device.adapter().backend() + "): " + cases.size() + " cases ("
+                    + taken + " on the one-row entry, " + (cases.size() - taken) + " fallbacks) x geometry 64/256 x FP16/FP32 C x default/fast exact: " + compared
+                    + " byte-for-byte comparisons with the generic SKINNY, all equal; " + twins + " also equal to the CPU twin; " + pathOnly
+                    + " path checks only (regions the device can't bind: storage offset alignment " + caps.storageOffsetAlignment() + ")");
+            for (var cs : cases) System.out.println("SKINNY1-EQUALITY case | " + cs.name() + " | " + cs.format() + " " + cs.shape().m() + "x" + cs.shape().n() + "x"
+                    + cs.shape().k() + " batch " + cs.shape().batch() + " | " + cs.epilogue() + " | offsets A " + cs.aOffset() + " W " + cs.wOffset()
+                    + " C " + cs.cOffset() + " residual " + cs.rOffset() + " | " + cs.expect());
+        } finally {
+            QuantizedGemm.skinny1Mode = saved;
+            QuantizedGemm.skinny1GeometryMode = savedGeometry;
+            for (var set : ones) for (var g : set) if (g != null) g.close();
+            for (var g : generic) if (g != null) g.close();
+        }
+    }
+
+    /** {@code bytes} at {@code offset} in an array of {@code total} bytes (zeros elsewhere). */
+    static byte[] placed(int offset, byte[] bytes, long total) {
+        byte[] all = new byte[Math.toIntExact(total)];
+        System.arraycopy(bytes, 0, all, offset, bytes.length);
+        return all;
+    }
+
+    /** n values exactly representable in FP16, so FP32 and FP16 operands hold the same numbers. */
+    static float[] halfValues(int n, SplittableRandom r) {
+        float[] v = new float[n];
+        for (int i = 0; i < n; i++) v[i] = Float.float16ToFloat(Float.floatToFloat16((float) r.nextGaussian()));
+        return v;
+    }
+
+    /** FP16 activations: 0 Gaussian, 1 wide range (subnormals to ~2^7) with +0, -0, the smallest subnormals and 255.9, 2 uniform. */
+    static short[] skinny1Activations(int count, int style, SplittableRandom r) {
+        if (style == 2) return activations(GemmF16.Input.FP16, count, r);
+        short[] h = new short[count];
+        for (int i = 0; i < count; i++) {
+            float v = (float) r.nextGaussian();
+            if (style == 1) v = Math.scalb(v, r.nextInt(-22, 5));
+            h[i] = Float.floatToFloat16(v);
+        }
+        if (style == 1 && count >= 5) { h[0] = 0; h[1] = (short) 0x8000; h[2] = 1; h[3] = (short) 0x8001; h[4] = (short) 0x5BFF; }
+        return h;
+    }
+
+    /** Quantized weights with awkward blocks ({@link #weights}), whole or (K formats, rows a multiple of 256) as 256 rows repeated. */
+    static byte[] quantizedWeights(QuantizedMatrix w, SplittableRandom r) {
+        if (!w.format().kQuant() || w.rows() % 256 != 0 || w.rows() == 256) return w.quantize(weights(w, r));
+        var pattern = new QuantizedMatrix(w.format(), 256, 256, w.cols());
+        return repeatKRows(w, pattern, pattern.quantize(weights(pattern, r)));
+    }
+
+    /**
+     * Raw random bytes of a K-format matrix: every code, high bit and scale byte random, and each record's d (and dmin)
+     * a random finite half of either sign, from zero and subnormals to below 2^-5.
+     */
+    static byte[] rawWeights(QuantizedMatrix w, SplittableRandom r) {
+        if (!w.format().kQuant()) throw new IllegalArgumentException("raw weights are for the K formats: " + w);
+        byte[] out = new byte[Math.toIntExact(w.bytes())];
+        for (int i = 0; i < out.length; i += 8) {
+            long v = r.nextLong();
+            for (int j = 0; j < 8 && i + j < out.length; j++) out[i + j] = (byte) (v >>> (8 * j));
+        }
+        var bb = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN);
+        int record = w.format() == Format.Q6K ? 20 : 16;
+        long records = (long) w.rows() * (w.cols() / 256);
+        for (long i = 0; i < records; i++) {
+            int at = Math.toIntExact(w.parameterOffset() + i * record);
+            bb.putShort(at, randomHalf(r));
+            if (w.format() != Format.Q6K) bb.putShort(at + 2, randomHalf(r));
+        }
+        return out;
+    }
+
+    static short randomHalf(SplittableRandom r) {
+        int exponent = r.nextInt(0, 10), mantissa = r.nextInt(1024), sign = r.nextBoolean() ? 0x8000 : 0;
+        return (short) (sign | exponent << 10 | mantissa);
+    }
+
     /** Runs {@code g} on {@code s} and checks every element of C against QuantizedGemm.reference, bit for bit. */
     void checkQuantized(QuantizedGemm g, QuantizedMatrix w, GemmF16.Shape s, GemmF16.Epilogue ep, long seed) {
         var r = new SplittableRandom(seed);
@@ -418,6 +683,24 @@ abstract class QuantizedConformance {
                 var actualUp = ByteBuffer.wrap(upRead.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
                 for (int i = 0; i < w.rows(); i++) assertEquals(expectedUp[i % patterns.rows()], actualUp.get(i));
                 assertArrayEquals(stockRead.bytes(), fusedRead.bytes());
+                // Phase 3 item C: every grouping of the fused kernel's outputs (QuantizedGemm.upgateVariant; the instance
+                // above ran the default, g1c) gives the stock pair's bytes; under the 16-thread mapping each runs base
+                String saved = QuantizedGemm.upgateVariant;
+                try {
+                    for (String variant : QuantizedGemm.UPGATE_VARIANTS) {
+                        QuantizedGemm.upgateVariant = variant;
+                        try (var grouped = QuantizedGemm.create(device, skinny, GemmF16.Input.FP16, Precision.FP16);
+                             var out = buffer(2L * w.rows()); var e = device.encoder()) {
+                            assertEquals(gemm.threads() == QuantizedGemm.LANES ? variant : "base", grouped.upgateRoute(), "the grouping this mapping runs");
+                            grouped.encodeFusedQ4kUpGate(e, input, w, uw, w, gw, out);
+                            var read = e.download(out);
+                            try (var sub = device.queue().submit(e)) { assertTrue(sub.await(WAIT)); }
+                            assertArrayEquals(stockRead.bytes(), read.bytes(), "grouping " + variant + " against the stock SKINNY pair");
+                        }
+                    }
+                } finally {
+                    QuantizedGemm.upgateVariant = saved;
+                }
             }
         }
     }

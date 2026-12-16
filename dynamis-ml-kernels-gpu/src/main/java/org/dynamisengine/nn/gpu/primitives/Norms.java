@@ -22,10 +22,57 @@ import java.util.Set;
  * itself (updated in place). Each row is one group of 256 threads, with the sums combined in a fixed tree, so a
  * device's results do not depend on scheduling; rsqrt and the division by n are the device's, so they are bounded
  * ({@link #contract}). h is exact: {@code in(x + res)}, one rounding.
+ * <p>
+ * Two kernels compute these bits. RMSNorm without a residual, rows of at most {@link #FAST_MAX_N} elements (the
+ * engine's decode and prefill norms), runs {@code norm_rms_fast_*} on native Metal with SIMD width 32 and shuffles (Phase
+ * 3, 2026-12-14): each thread loads its elements once and up front and keeps them in registers, and the fixed tree takes
+ * one group barrier, its levels 16 to 1 as shuffles with the same pairs. Every other case, and every other device, runs
+ * {@code norm_*}. {@code -Ddynamismlkernels.norms.fast=false} runs {@code norm_*} everywhere. The routing rule (the
+ * maintainer, 2026-12-14 12:40): a fast route runs only on the backends where its conformance test runs, checks each of
+ * its preconditions ({@link #fastFits}, {@link #fastShape}) and falls back to the generic kernel otherwise.
  */
 public final class Norms implements AutoCloseable {
     /** Which norm. */
     public enum Kind { RMS, LAYER }
+
+    /** The longest row the fast RMS kernel takes: 16 elements per thread of 256. */
+    static final int FAST_MAX_N = 4096;
+
+    /**
+     * {@code dynamismlkernels.norms.fast}: {@code true} (the default) compiles the fast RMS kernel where the device fits
+     * ({@link #fastFits}), {@code false} never. {@code force} (tests only) also compiles it on devices whose reported
+     * subgroup sizes merely include 32 (MoltenVK reports 4 to 32), to run its SPIR-V where the hardware's are 32 wide.
+     */
+    static volatile String fastMode = System.getProperty("dynamismlkernels.norms.fast", "true").trim().toLowerCase(java.util.Locale.ROOT);
+
+    private static final Set<String> FAST_FEATURES = Set.of(GpuCapabilities.SUBGROUP_BASIC, GpuCapabilities.SUBGROUP_SHUFFLE);
+
+    /**
+     * The fast RMS route's device preconditions, each required: native Metal (the backend its conformance test runs on);
+     * SIMD width 32, from the fingerprint's minimum and maximum subgroup size (the tree's shuffle levels are one 32-wide
+     * subgroup); subgroup basic operations and shuffle; 256-thread groups.
+     */
+    static boolean fastFits(Backend backend, GpuCapabilities caps) {
+        return backend == Backend.METAL && caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32 && fastFeatures(caps);
+    }
+
+    private static boolean fastFeatures(GpuCapabilities caps) {
+        return caps.shaderFeatures().containsAll(FAST_FEATURES) && caps.maxGroupThreads() >= 256 && caps.maxGroupSize().x() >= 256;
+    }
+
+    /** Whether {@link #create} compiles the fast RMS kernel on this backend and device ({@link #fastMode}). */
+    static boolean fastCompiles(Backend backend, GpuCapabilities caps) {
+        return switch (fastMode) {
+            case "false" -> false;
+            case "force" -> fastFits(backend, caps) || caps.minSubgroupSize() <= 32 && caps.maxSubgroupSize() >= 32 && fastFeatures(caps);
+            default -> fastFits(backend, caps);
+        };
+    }
+
+    /** Whether a norm of this kind and shape takes the fast RMS kernel (where compiled): RMSNorm, no residual, n <= FAST_MAX_N. */
+    static boolean fastShape(Kind kind, boolean residual, int n) {
+        return kind == Kind.RMS && !residual && n <= FAST_MAX_N;
+    }
 
     /**
      * The rows: {@code rows} of {@code n}, leading dimensions in elements for x, the residual, h and y.
@@ -63,31 +110,62 @@ public final class Norms implements AutoCloseable {
 
     private final GpuDevice device;
     private final GpuComputePipeline pipeline;
+    /** The fast RMS kernel (norm_rms_fast_*), or null where the device doesn't fit or it is disabled. */
+    private final GpuComputePipeline fast;
     private PipelineSet backward;
     private final Precision input, output;
-    private final ParameterLayout layout;
+    private final ParameterLayout layout, fastLayout;
     private PipelineSet placeholders;
     /** Bound in h's writable slot without a residual: a writable binding may not share the read placeholder. */
     private GpuBuffer scratch;
 
-    private Norms(GpuDevice device, GpuComputePipeline pipeline, Precision input, Precision output) {
-        this.device = device; this.pipeline = pipeline; this.input = input; this.output = output;
+    private Norms(GpuDevice device, GpuComputePipeline pipeline, GpuComputePipeline fast, Precision input, Precision output) {
+        this.device = device; this.pipeline = pipeline; this.fast = fast; this.input = input; this.output = output;
         this.layout = ParameterLayout.of(GemmF16.KERNELS, kernel(Precision.FP32, Precision.FP32));
+        this.fastLayout = ParameterLayout.of(GemmF16.KERNELS, fastKernel(Precision.FP32, Precision.FP32));
     }
 
     static String kernel(Precision input, Precision output) {
         return "norm_" + (input == Precision.FP32 ? "f32" : "f16") + (output == Precision.FP16 ? "_h" : "");
     }
 
+    /** The fast RMS kernel for these types: norm_rms_fast_{f32,f16}[_h]. */
+    static String fastKernel(Precision input, Precision output) {
+        return "norm_rms_fast_" + (input == Precision.FP32 ? "f32" : "f16") + (output == Precision.FP16 ? "_h" : "");
+    }
+
     /** Compiles the kernel for {@code input} activations and {@code output}; FP16 needs {@link GpuCapabilities#FP16}. */
     public static Norms create(GpuDevice device, Precision input, Precision output) {
+        return create(device, input, output, true);
+    }
+
+    /**
+     * As {@link #create(GpuDevice, Precision, Precision)}; {@code allowFast} false runs norm_* for every shape (tests compare
+     * the two), true the fast kernel where {@link #fastCompiles}.
+     */
+    static Norms create(GpuDevice device, Precision input, Precision output, boolean allowFast) {
         Checks.notNull(device, "device");
         var types = input == Precision.FP16 || output == Precision.FP16 ? Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16) : Set.of(GpuCapabilities.FP32);
         var accesses = List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ_WRITE);
         // fast exact (contract v2 C2.8): reproducible mode compiles the fixed mean and fixedRsqrt
         Map<String, Object> constants = org.dynamisengine.gpu.api.compute.kit.KitOptions.current().reproducible() ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of();
-        return new Norms(device, device.pipeline(GemmF16.KERNELS.pipeline(kernel(input, output), accesses, types, Set.of(), constants)), input, output);
+        var pipeline = device.pipeline(GemmF16.KERNELS.pipeline(kernel(input, output), accesses, types, Set.of(), constants));
+        GpuComputePipeline fast = null;
+        if (allowFast && fastCompiles(device.adapter().backend(), device.capabilities())) {
+            try {
+                // x, w, y: y as norm_*'s (READ_WRITE)
+                fast = device.pipeline(GemmF16.KERNELS.pipeline(fastKernel(input, output), List.of(Access.READ, Access.READ, Access.READ_WRITE),
+                        types, FAST_FEATURES, constants));
+            } catch (RuntimeException e) {
+                pipeline.close();
+                throw e;
+            }
+        }
+        return new Norms(device, pipeline, fast, input, output);
     }
+
+    /** Whether this instance runs the fast RMS kernel for the shapes it takes ({@link #fastShape}). */
+    boolean fastRoute() { return fast != null; }
 
     /**
      * Fast exact mode's reciprocal square root, as norm_body.slang computes it in reproducible mode (contract v2 C2.8):
@@ -124,6 +202,13 @@ public final class Norms implements AutoCloseable {
         Checks.range(y, 0, s.elements(s.ldy()), output.bytes(), "y");
         if (residual != null) { Checks.range(residual, 0, s.elements(s.ldr()), in, "residual"); Checks.range(h, 0, s.elements(s.ldh()), in, "h"); }
         if (bias != null) Checks.range(bias, 0, s.n(), 4, "bias");
+        if (fast != null && fastShape(kind, residual != null, s.n())) {
+            // the same bits as norm_*'s RMSNorm without a residual (norm_rms_fast_body.slang)
+            var grid = Grid.linear(device.capabilities(), s.rows());
+            byte[] params = fastLayout.block().u32("rows", s.rows()).u32("n", s.n()).u32("ldx", s.ldx()).u32("ldy", s.ldy())
+                    .f32("eps", s.eps()).u32("gridX", grid.gridX()).f32("invN", 1f / s.n()).bytes();
+            return encoder.dispatch(fast, Map.of(0, x, 1, weight, 2, y), params, grid.groups(), "norm.rms");
+        }
         if (placeholders == null) placeholders = PipelineSet.compile(device, List.of());
         var none = placeholders.placeholder();
         boolean inPlace = h != null && same(x, h);
@@ -261,5 +346,5 @@ public final class Norms implements AutoCloseable {
                         + "; h is in(x + res) exactly"), "Norms.exact");
     }
 
-    @Override public void close() { PipelineSet.closeAll(pipeline, placeholders, scratch, backward); }
+    @Override public void close() { PipelineSet.closeAll(pipeline, fast, placeholders, scratch, backward); }
 }
