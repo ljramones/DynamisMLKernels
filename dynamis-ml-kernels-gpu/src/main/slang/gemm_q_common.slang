@@ -98,6 +98,13 @@ float2 unitScale(uint r, uint u)
     return float2(blockParameter(r, u, 0), QFORMAT == QF_Q4M ? blockParameter(r, u, 1) : 0.0f);
 }
 
+// A unit's terms added to acc in turn: t0, then for Q6K t1 (its second sub-block). addTerms with the terms computed.
+float addUnitTerms(float acc, float t0, float t1)
+{
+    if (QFORMAT == QF_Q6K) return (acc + t0) + t1;
+    return acc + t0;
+}
+
 // The unit's terms added to acc: blockTerm, or for Q6K its two sub-blocks' in turn (s2 the second's sum)
 float addTerms(float acc, float s, float s2, float sumA, float2 sc)
 {

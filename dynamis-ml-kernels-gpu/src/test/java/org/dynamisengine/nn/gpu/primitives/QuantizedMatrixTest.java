@@ -52,7 +52,7 @@ class QuantizedMatrixTest {
         assertEquals(16L * weights.rows() * weights.cols() / 32, weights.parameterOffset());
         assertEquals(0, weights.rows() % 8);
 
-        var slots = QuantizedGemm.fusedUpGateDescriptor().layout().buffers();
+        var slots = QuantizedGemm.fusedUpGateDescriptor(16).layout().buffers();
         assertEquals(java.util.List.of(2L * weights.cols(), weights.bytes(), weights.bytes(), 2L * weights.rows()),
                 slots.stream().map(slot -> slot.minimumBytes()).toList(), "recordings must retain each fixed binding range");
 

@@ -376,7 +376,12 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
     `matched=true` or `matched=false`. A missing feature, including `FUSED_FMA` after a probe timeout,
     selects the portable route when the resulting fingerprint has no registered match. The new selections choose existing fixed-order algorithms, so
     a changed AUTO decision can change low bits. Forced and reproducible selections pin the accumulation order.
-  - **SKINNY:** a row of W's blocks is dealt to 32 lanes, each lane adding its blocks in order, then a fixed tree.
+  - **SKINNY (contract v2, C2.1):** a row of W's units (blocks; 32 elements of a K format) goes to 16 accumulators,
+    unit u to accumulator u % 16, each adding its units' terms in order; then a fixed tree at strides 8, 4, 2, 1.
+    The order is defined over accumulators, not threads. 16 threads per output (one accumulator each) and 8 (two
+    each, added first, which is the stride-8 step) give the same bits; the mapping is chosen by speed. The fixed
+    single-row K/V and down kernels and the fused Q4_K up/gate kernel take the same order. Through 0.1.x the order
+    was 32 lanes (unit u to lane u % 32) with a tree at strides 16 .. 1.
   - **TILED:** 64 x 64 tiles, k in steps of 32, each block's term added as the block ends.
   - **Specialization:** the pipelines are compiled on first use per format, block size and (SKINNY) rows tier (1, 4
     or 16). A decode step then holds one row of accumulators instead of sixteen.

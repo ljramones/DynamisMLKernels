@@ -160,7 +160,7 @@ class MetalQuantizedTest extends QuantizedConformance {
                         assertArrayEquals(new byte[Math.toIntExact(c.bytes())], original.bytes());
                         var out = ByteBuffer.wrap(edited.bytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer();
                         for (int i = 0; i < w.rows(); i++)
-                            assertEquals(i < QuantizedGemm.SKINNY_COLUMNS ? expected[0] : (short) 0xc200, out.get(i));
+                            assertEquals(i < QuantizedGemm.skinnyColumns() ? expected[0] : (short) 0xc200, out.get(i));
                     }
                 }
             }
