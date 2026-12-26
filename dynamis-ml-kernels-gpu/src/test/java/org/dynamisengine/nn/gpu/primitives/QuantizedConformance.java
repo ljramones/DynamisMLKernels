@@ -299,13 +299,24 @@ abstract class QuantizedConformance {
         String saved = QuantizedGemm.skinny1Mode;
         var in = GemmF16.Input.FP16;
         Precision[] outs = {Precision.FP16, Precision.FP32};
-        var one = new QuantizedGemm[4];
+        // the one-row entry in both launch geometries (Phase 3 item 4: llama.cpp's 64-thread grid; the 256-thread one)
+        String savedGeometry = QuantizedGemm.skinny1GeometryMode;
+        String[] geometries = {"true", "false"};
+        var ones = new QuantizedGemm[geometries.length][4];
         var generic = new QuantizedGemm[4];
         try {
             for (int i = 0; i < 4; i++) {
                 var out = outs[i / 2];
                 var options = new KitOptions(i % 2 == 1, false);
-                one[i] = options.call(() -> QuantizedGemm.create(device, in, out));
+                for (int g = 0; g < geometries.length; g++) {
+                    QuantizedGemm.skinny1GeometryMode = geometries[g];
+                    try {
+                        ones[g][i] = options.call(() -> QuantizedGemm.create(device, in, out));
+                    } finally {
+                        QuantizedGemm.skinny1GeometryMode = savedGeometry;
+                    }
+                    assertEquals(g == 0, ones[g][i].skinny1Geometry(), "the instance's launch geometry");
+                }
                 QuantizedGemm.skinny1Mode = "false";
                 try {
                     generic[i] = options.call(() -> QuantizedGemm.create(device, in, out));
@@ -314,7 +325,7 @@ abstract class QuantizedConformance {
                 }
                 assertFalse(generic[i].skinny1Route(), "the generic instance never takes the one-row entry");
             }
-            Assumptions.assumeTrue(one[0].skinny1Route(), "the one-row SKINNY entry doesn't run on " + device.adapter().name());
+            Assumptions.assumeTrue(ones[0][0].skinny1Route(), "the one-row SKINNY entry doesn't run on " + device.adapter().name());
             var caps = device.capabilities();
             int align = Math.max(16, caps.storageOffsetAlignment());
             var none = GemmF16.Epilogue.NONE;
@@ -378,6 +389,11 @@ abstract class QuantizedConformance {
                         byte[] bBytes = width == 4 ? bytes(bias) : halfBytes(toHalves(bias));
                         // regions of whole words; only the first cLen elements of C are compared
                         long cRegion = ((long) width * cLen + 3) & ~3L, bRegion = ((long) width * s.n() + 3) & ~3L;
+                        for (int g = 0; g < geometries.length; g++) {
+                        var one = ones[g][i];
+                        // the one-row entry's path in this instance's geometry
+                        var expectOne = cs.expect() == s1 && one.skinny1Geometry() ? QuantizedGemm.Path.SKINNY1G : cs.expect();
+                        String whatG = what + (one.skinny1Geometry() ? ", geometry 64" : ", geometry 256");
                         try (var gc1 = buffer(cs.cOffset() + cBytes.length + 16L); var gc2 = buffer(cs.cOffset() + cBytes.length + 16L);
                              var gr = buffer(cs.rOffset() + rBytes.length + 16L); var gb = buffer(bBytes.length + 16L);
                              var av = ga.slice(cs.aOffset(), 2L * a.length); var wv = gw.slice(cs.wOffset(), packed.length);
@@ -385,8 +401,8 @@ abstract class QuantizedConformance {
                              var rv = gr.slice(cs.rOffset(), cRegion); var bv = gb.slice(0, bRegion)) {
                             var ep = cs.epilogue();
                             GpuBuffer biasArg = ep.bias() == GemmF16.Epilogue.Bias.NONE ? null : bv, resArg = ep.residual() ? rv : null;
-                            assertEquals(cs.expect(), one[i].path(av, w, wv, cv1, s, ep, resArg), what + ": the one-row instance's path");
-                            assertEquals(QuantizedGemm.Path.SKINNY, generic[i].path(av, w, wv, cv2, s, ep, resArg), what + ": the generic instance's path");
+                            assertEquals(expectOne, one.path(av, w, wv, cv1, s, ep, resArg), whatG + ": the one-row instance's path");
+                            assertEquals(QuantizedGemm.Path.SKINNY, generic[i].path(av, w, wv, cv2, s, ep, resArg), whatG + ": the generic instance's path");
                             int bind = caps.storageOffsetAlignment();
                             if (cs.aOffset() % bind != 0 || cs.wOffset() % bind != 0 || cs.cOffset() % bind != 0 || cs.rOffset() % bind != 0) {
                                 pathOnly++;
@@ -402,7 +418,7 @@ abstract class QuantizedConformance {
                                     e.upload(gc1, init).upload(gc2, init);
                                 }
                                 e.upload(gr, placed(cs.rOffset(), rBytes, gr.bytes())).upload(gb, placed(0, bBytes, gb.bytes()));
-                                one[i].encode(e, av, w, wv, cv1, s, ep, biasArg, null, resArg);
+                                one.encode(e, av, w, wv, cv1, s, ep, biasArg, null, resArg);
                                 generic[i].encode(e, av, w, wv, cv2, s, ep, biasArg, null, resArg);
                                 var d1 = e.download(cv1);
                                 var d2 = e.download(cv2);
@@ -412,33 +428,35 @@ abstract class QuantizedConformance {
                             }
                             int first = -1;
                             for (int j = 0; j < width * cLen && first < 0; j++) if (got1[j] != got2[j]) first = j / width;
-                            assertEquals(-1, first, what + ": differs from the generic SKINNY first at element " + first);
+                            assertEquals(-1, first, whatG + ": differs from the generic SKINNY first at element " + first);
                             compared++;
                             if (small && cs.expect() == s1) {
                                 // and the CPU twin of the C2.1 order
+                                String what1 = whatG;
                                 var elements = GemmF16.Elements.fp16(a);
                                 var bb = ByteBuffer.wrap(got1).order(ByteOrder.LITTLE_ENDIAN);
                                 if (width == 4) {
                                     float[] expect = c0.clone();
                                     QuantizedGemm.reference(QuantizedGemm.Algorithm.SKINNY, elements, w, packed, expect, s, ep, bias, null, residual);
                                     for (int j = 0; j < cLen; j++)
-                                        assertEquals(Float.floatToRawIntBits(expect[j]), bb.getInt(4 * j), what + ": the CPU twin at " + j);
+                                        assertEquals(Float.floatToRawIntBits(expect[j]), bb.getInt(4 * j), what1 + ": the CPU twin at " + j);
                                 } else {
                                     short[] expect = toHalves(c0);
                                     QuantizedGemm.referenceF16(QuantizedGemm.Algorithm.SKINNY, elements, w, packed, expect, s, ep, toHalves(bias), null, toHalves(residual));
-                                    for (int j = 0; j < cLen; j++) assertEquals(expect[j], bb.getShort(2 * j), what + ": the CPU twin at " + j);
+                                    for (int j = 0; j < cLen; j++) assertEquals(expect[j], bb.getShort(2 * j), what1 + ": the CPU twin at " + j);
                                 }
                                 twins++;
                             }
                         }
+                        }
                     }
                 }
             }
-            assertEquals(4 * cases.size(), compared + pathOnly);
-            assertTrue(twins >= 4 * 4, "the CPU twin checked the small cases the entry takes");
+            assertEquals(geometries.length * 4 * cases.size(), compared + pathOnly);
+            assertTrue(twins >= geometries.length * 4 * 4, "the CPU twin checked the small cases the entry takes");
             long taken = cases.stream().filter(c -> c.expect() == s1).count();
             System.out.println("SKINNY1-EQUALITY " + device.adapter().name() + " (" + device.adapter().backend() + "): " + cases.size() + " cases ("
-                    + taken + " on the one-row entry, " + (cases.size() - taken) + " fallbacks) x FP16/FP32 C x default/fast exact: " + compared
+                    + taken + " on the one-row entry, " + (cases.size() - taken) + " fallbacks) x geometry 64/256 x FP16/FP32 C x default/fast exact: " + compared
                     + " byte-for-byte comparisons with the generic SKINNY, all equal; " + twins + " also equal to the CPU twin; " + pathOnly
                     + " path checks only (regions the device can't bind: storage offset alignment " + caps.storageOffsetAlignment() + ")");
             for (var cs : cases) System.out.println("SKINNY1-EQUALITY case | " + cs.name() + " | " + cs.format() + " " + cs.shape().m() + "x" + cs.shape().n() + "x"
@@ -446,7 +464,8 @@ abstract class QuantizedConformance {
                     + " C " + cs.cOffset() + " residual " + cs.rOffset() + " | " + cs.expect());
         } finally {
             QuantizedGemm.skinny1Mode = saved;
-            for (var g : one) if (g != null) g.close();
+            QuantizedGemm.skinny1GeometryMode = savedGeometry;
+            for (var set : ones) for (var g : set) if (g != null) g.close();
             for (var g : generic) if (g != null) g.close();
         }
     }
