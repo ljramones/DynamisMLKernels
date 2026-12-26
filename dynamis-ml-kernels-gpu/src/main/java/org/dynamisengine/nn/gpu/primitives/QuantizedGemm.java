@@ -254,6 +254,7 @@ public final class QuantizedGemm implements AutoCloseable {
     public Algorithm algorithm(Shape s) {
         if (!dispatch) return algorithms.getFirst();
         // contract v2: C2.1 SKINNY for at most 16 rows, in reproducible mode too (fast exact, C2.8), else TILED
+        if (reproducible && Ablation.has("routing")) return Algorithm.TILED;
         return s.m() <= SKINNY_MAX_M ? Algorithm.SKINNY : Algorithm.TILED;
     }
 
@@ -262,7 +263,7 @@ public final class QuantizedGemm implements AutoCloseable {
         Checks.notNull(w, "weights");
         if (!dispatch) return algorithms.getFirst();
         // fast exact (C2.8): reproducible mode runs C2.1 SKINNY for every pass of at most 16 rows, TILED above
-        if (reproducible) return s.m() <= SKINNY_MAX_M ? Algorithm.SKINNY : Algorithm.TILED;
+        if (reproducible) return Ablation.has("routing") ? Algorithm.TILED : s.m() <= SKINNY_MAX_M ? Algorithm.SKINNY : Algorithm.TILED;
         return s.m() <= skinnyMaxM(w.format(), s) ? Algorithm.SKINNY : Algorithm.TILED;
     }
 

@@ -49,6 +49,8 @@ float attnHi_0(uint w_1)
 
 constant uint fc_REPRODUCIBLE_MATH_0 [[function_constant(2)]];
 constant uint REPRODUCIBLE_MATH_0 = is_function_constant_defined(fc_REPRODUCIBLE_MATH_0) ? fc_REPRODUCIBLE_MATH_0 : 0U;
+constant uint fc_ABLATE_0 [[function_constant(29)]];
+constant uint ABLATE_0 = is_function_constant_defined(fc_ABLATE_0) ? fc_ABLATE_0 : 0U;
 float jmax_0(float a_0, float b_0)
 {
     if(a_0 != a_0)
@@ -142,7 +144,7 @@ float flashExp_0(float x_1)
     float _S9;
     if(REPRODUCIBLE_MATH_0 != 0U)
     {
-        if(x_1 < -70.0)
+        if((ABLATE_0 & 1U) == 0U && x_1 < -70.0)
         {
             _S9 = 0.0;
         }
@@ -249,7 +251,7 @@ float attentionLog_0(float x_3)
 float attentionNormalize_0(float acc_0, float l_0)
 {
     float _S13;
-    if(REPRODUCIBLE_MATH_0 != 0U)
+    if(REPRODUCIBLE_MATH_0 != 0U && (ABLATE_0 & 2U) == 0U)
     {
         _S13 = acc_0 * (1.0 / l_0);
     }

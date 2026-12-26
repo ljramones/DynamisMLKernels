@@ -85,7 +85,7 @@ public final class Norms implements AutoCloseable {
         var types = input == Precision.FP16 || output == Precision.FP16 ? Set.of(GpuCapabilities.FP32, GpuCapabilities.FP16) : Set.of(GpuCapabilities.FP32);
         var accesses = List.of(Access.READ, Access.READ, Access.READ_WRITE, Access.READ, Access.READ, Access.READ_WRITE);
         // fast exact (contract v2 C2.8): reproducible mode compiles the fixed mean and fixedRsqrt
-        Map<String, Object> constants = org.dynamisengine.gpu.api.compute.kit.KitOptions.current().reproducible() ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of();
+        Map<String, Object> constants = org.dynamisengine.gpu.api.compute.kit.KitOptions.current().reproducible() && !Ablation.has("norms") ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of();
         return new Norms(device, device.pipeline(GemmF16.KERNELS.pipeline(kernel(input, output), accesses, types, Set.of(), constants)), input, output);
     }
 

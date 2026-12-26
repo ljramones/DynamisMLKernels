@@ -374,10 +374,10 @@ public final class AttentionF16 implements AutoCloseable {
 
     private KernelVariants portableStaging(String name, List<Access> accesses, boolean staged) {
         var types = Set.of(GpuCapabilities.FP32);
-        var compact = GemmF16.KERNELS.pipeline(name, accesses, types, Set.of(), mathConstants);
+        var compact = GemmF16.KERNELS.pipeline(name, accesses, types, Set.of(), Ablation.flash(name, mathConstants));
         if (device.adapter().backend() == Backend.MOCK) return KernelVariants.single(compact);
         if (!staged) return KernelVariants.staging(compact);
-        var fast = GemmF16.KERNELS.pipeline(name + "_fast", accesses, types, Set.of(), mathConstants);
+        var fast = GemmF16.KERNELS.pipeline(name + "_fast", accesses, types, Set.of(), Ablation.flash(name + "_fast", mathConstants));
         return KernelVariants.staging(fast, compact);
     }
 
@@ -405,7 +405,7 @@ public final class AttentionF16 implements AutoCloseable {
                     && caps.maxGroupThreads() >= 256 && caps.maxGroupSize().x() >= 256;
             String flashName = "attn_flash_" + d + (wide ? "_wide" : "") + suffix;
             var list = new java.util.ArrayList<>(List.of(portableStaging(flashName, FLASH_ACCESSES, staged(staging.forward())),
-                    KernelVariants.single(GemmF16.KERNELS.pipeline("attn_combine" + suffix, COMBINE_ACCESSES, types, Set.of(), mathConstants))));
+                    KernelVariants.single(GemmF16.KERNELS.pipeline("attn_combine" + suffix, COMBINE_ACCESSES, types, Set.of(), Ablation.flash("attn_combine" + suffix, mathConstants)))));
             if (matrixPath(d)) {
                 String abi = "attn_flash_" + d + suffix;
                 list.add(matrixStaging("attn_flash_simdgroup", abi + "_simdgroup", abi, FLASH_ACCESSES, staged(d == 64 && staging.matrixForward64())));
