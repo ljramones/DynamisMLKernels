@@ -1,6 +1,7 @@
 // The quantized SKINNY GEMV at one row (Phase 3, 2026-12-14): C = epilogue(alpha a W^T + beta C) for one FP16 row a
 // (k) and a packed Q4_K or Q6_K QuantizedMatrix W (n x k), C FP16 or FP32. Built per format and output type by
-// gemm_q_skinny1_{q4k,q6k}[_h].slang. QuantizedGemm takes it for m = 1 where it fits (n % 16 == 0, k % 1024 == 0, every
+// gemm_q_skinny1_{q4k,q6k}[_h].slang, and with SKINNY1_GEOMETRY 1 (Phase 3 item 4, llama.cpp's launch geometry) by
+// gemm_q_skinny1g_{q4k,q6k}[_h].slang. QuantizedGemm takes it for m = 1 where it fits (n % 16 == 0, k % 1024 == 0, every
 // bound region on 16 bytes, the paired mapping, no bias, activation or gate) and runs gemm_q_skinny_body.slang otherwise.
 //
 // The same bits as generic SKINNY at QROWS 1, QTPC 32 and its group-memory tree (contract v2 C2.1; the CPU twin is
@@ -12,7 +13,10 @@
 //  - the paired mapping: 256-thread groups, 32 threads per column set, 2 columns per thread (16 columns per group);
 //    thread t < 16 adds its own unit b0 + t, then thread t + 16's unit b0 + t + 16 taken by a subgroup shuffle;
 //  - the tree in group memory with generic SKINNY's six barriers (four in the tree, one before the store, and the
-//    trailing one of its rows loop);
+//    trailing one of its rows loop). SKINNY1_GEOMETRY: 64-thread groups (2 column sets of 2 columns: n / 4 groups, the
+//    grid of llama.cpp's mul_mv with nr0 = 2, nsg = 2), and the same tree as subgroup shuffles (a column set is one
+//    subgroup): lane t < w adds lane t + w's value at w = 8, 4, 2, 1, the adds of the group-memory tree, with no group
+//    memory and no barriers;
 //  - the store: gemmStore's arithmetic, fl(alpha acc) (+ fl(beta c)), then the residual (+ fl(r + residual)), rounded
 //    once to OUT_T.
 // What differs is the code only:
@@ -31,6 +35,14 @@
 #ifndef SKINNY1_Q6K
 #define SKINNY1_Q6K 0
 #endif
+#ifndef SKINNY1_GEOMETRY
+#define SKINNY1_GEOMETRY 0
+#endif
+#if SKINNY1_GEOMETRY
+#define SKINNY1_THREADS 64
+#else
+#define SKINNY1_THREADS 256
+#endif
 #define QUANT 1
 // A and B come first: Slang numbers Metal buffers in declaration order (gemm_common.slang adds C and the epilogue's
 // operands at 2 to 5, as every GEMM kernel has them).
@@ -47,11 +59,13 @@
 [vk::constant_id(6)] const uint BIAS = 0;
 [vk::constant_id(7)] const uint GATED = 0;
 
-static const uint THREADS = 256;
+static const uint THREADS = SKINNY1_THREADS;
 static const uint TPC = 32;   // threads per column set: the paired mapping
 static const uint CPT = 2;    // columns per thread
 
+#if !SKINNY1_GEOMETRY
 groupshared float red[CPT][THREADS];
+#endif
 
 #if SKINNY1_Q6K
 // Word w of W through its uint4 view, by selects (indexing a vector by a run-time component can spill it)
@@ -131,7 +145,7 @@ void store(uint j, float acc)
 }
 
 [shader("compute")]
-[numthreads(256, 1, 1)]
+[numthreads(SKINNY1_THREADS, 1, 1)]
 void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
 {
     uint lid = local.x, lane = lid % TPC;
@@ -204,6 +218,26 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
         }
 #endif
     }
+#if SKINNY1_GEOMETRY
+    // The fixed tree over the 16 accumulators as subgroup shuffles (a column set is one subgroup): lane < w takes lane + w
+    // at w = 8, 4, 2, 1, the group-memory tree's adds (generic SKINNY's shuffle tree, variant "sh")
+    [ForceUnroll]
+    for (uint w = 8; w > 0; w /= 2)
+    {
+        uint from = min(lane + w, 31u);
+        float o0 = WaveReadLaneAt(acc0, from), o1 = WaveReadLaneAt(acc1, from);
+        if (lane < w)
+        {
+            acc0 = acc0 + o0;
+            acc1 = acc1 + o1;
+        }
+    }
+    if (lane == 0)
+    {
+        store(col0, acc0);
+        store(col0 + 1, acc1);
+    }
+#else
     // The fixed tree over the 16 accumulators (threads lane < 16 of each column set)
     red[0][lid] = acc0;
     red[1][lid] = acc1;
@@ -224,4 +258,5 @@ void ENTRY(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID)
     }
     // generic SKINNY's rows loop ends every row with this barrier; kept so both kernels synchronize the same way
     GroupMemoryBarrierWithGroupSync();
+#endif
 }

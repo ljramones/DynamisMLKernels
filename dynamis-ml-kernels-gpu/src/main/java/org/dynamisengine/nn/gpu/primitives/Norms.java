@@ -24,10 +24,12 @@ import java.util.Set;
  * ({@link #contract}). h is exact: {@code in(x + res)}, one rounding.
  * <p>
  * Two kernels compute these bits. RMSNorm without a residual, rows of at most {@link #FAST_MAX_N} elements (the
- * engine's decode and prefill norms), runs {@code norm_rms_fast_*} on devices with fixed 32-wide subgroups and shuffles
- * (Phase 3, 2026-12-14): each thread loads its elements once and up front and keeps them in registers, and the fixed
- * tree takes one group barrier, its levels 16 to 1 as shuffles with the same pairs. Every other case, and every other
- * device, runs {@code norm_*}. {@code -Ddynamismlkernels.norms.fast=false} runs {@code norm_*} everywhere.
+ * engine's decode and prefill norms), runs {@code norm_rms_fast_*} on native Metal with SIMD width 32 and shuffles (Phase
+ * 3, 2026-12-14): each thread loads its elements once and up front and keeps them in registers, and the fixed tree takes
+ * one group barrier, its levels 16 to 1 as shuffles with the same pairs. Every other case, and every other device, runs
+ * {@code norm_*}. {@code -Ddynamismlkernels.norms.fast=false} runs {@code norm_*} everywhere. The routing rule (the
+ * maintainer, 2026-12-14 12:40): a fast route runs only on the backends where its conformance test runs, checks each of
+ * its preconditions ({@link #fastFits}, {@link #fastShape}) and falls back to the generic kernel otherwise.
  */
 public final class Norms implements AutoCloseable {
     /** Which norm. */
@@ -45,21 +47,25 @@ public final class Norms implements AutoCloseable {
 
     private static final Set<String> FAST_FEATURES = Set.of(GpuCapabilities.SUBGROUP_BASIC, GpuCapabilities.SUBGROUP_SHUFFLE);
 
-    /** Whether the device runs the fast RMS kernel: fixed 32-wide subgroups (the tree's lanes) with shuffles. */
-    static boolean fastFits(GpuCapabilities caps) {
-        return caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32 && fastFeatures(caps);
+    /**
+     * The fast RMS route's device preconditions, each required: native Metal (the backend its conformance test runs on);
+     * SIMD width 32, from the fingerprint's minimum and maximum subgroup size (the tree's shuffle levels are one 32-wide
+     * subgroup); subgroup basic operations and shuffle; 256-thread groups.
+     */
+    static boolean fastFits(Backend backend, GpuCapabilities caps) {
+        return backend == Backend.METAL && caps.minSubgroupSize() == 32 && caps.maxSubgroupSize() == 32 && fastFeatures(caps);
     }
 
     private static boolean fastFeatures(GpuCapabilities caps) {
         return caps.shaderFeatures().containsAll(FAST_FEATURES) && caps.maxGroupThreads() >= 256 && caps.maxGroupSize().x() >= 256;
     }
 
-    /** Whether {@link #create} compiles the fast RMS kernel on a device with these capabilities ({@link #fastMode}). */
-    static boolean fastCompiles(GpuCapabilities caps) {
+    /** Whether {@link #create} compiles the fast RMS kernel on this backend and device ({@link #fastMode}). */
+    static boolean fastCompiles(Backend backend, GpuCapabilities caps) {
         return switch (fastMode) {
             case "false" -> false;
-            case "force" -> fastFits(caps) || caps.minSubgroupSize() <= 32 && caps.maxSubgroupSize() >= 32 && fastFeatures(caps);
-            default -> fastFits(caps);
+            case "force" -> fastFits(backend, caps) || caps.minSubgroupSize() <= 32 && caps.maxSubgroupSize() >= 32 && fastFeatures(caps);
+            default -> fastFits(backend, caps);
         };
     }
 
@@ -145,7 +151,7 @@ public final class Norms implements AutoCloseable {
         Map<String, Object> constants = org.dynamisengine.gpu.api.compute.kit.KitOptions.current().reproducible() ? Map.of("REPRODUCIBLE_MATH", 1) : Map.of();
         var pipeline = device.pipeline(GemmF16.KERNELS.pipeline(kernel(input, output), accesses, types, Set.of(), constants));
         GpuComputePipeline fast = null;
-        if (allowFast && fastCompiles(device.capabilities())) {
+        if (allowFast && fastCompiles(device.adapter().backend(), device.capabilities())) {
             try {
                 // x, w, y: y as norm_*'s (READ_WRITE)
                 fast = device.pipeline(GemmF16.KERNELS.pipeline(fastKernel(input, output), List.of(Access.READ, Access.READ, Access.READ_WRITE),
