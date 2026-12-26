@@ -32,7 +32,7 @@ enum PrimitiveRoute {
     private static final DeviceProfiles<Profile> PROFILES = new DeviceProfiles<>(
             new Profile(Set.of(), new AttentionStaging(false, false, Lengths.NONE, Lengths.NONE)), Map.of(
             METAL, new Profile(Set.of(PAIRED_SKINNY, Q6K_ROWS, EXACT_PAGED_DECODE, PACKED_PROJECTIONS, FUSED_Q4K),
-                    new AttentionStaging(false, true, Lengths.ALL, Lengths.ALL)),
+                    new AttentionStaging(true, true, Lengths.ALL, Lengths.ALL)),
             MOLTENVK, new Profile(Set.of(PAIRED_SKINNY, Q6K_ROWS),
                     new AttentionStaging(true, false, new Lengths(4096, Integer.MAX_VALUE), new Lengths(1, 512)))));
 
