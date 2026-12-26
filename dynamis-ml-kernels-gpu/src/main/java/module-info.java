@@ -3,6 +3,7 @@ module org.dynamisengine.nn.gpu.primitives {
     requires transitive org.dynamisengine.gpu.api;
     requires transitive org.dynamisengine.gpu.kernels;
     requires org.dynamisengine.nn.cpu;
+    requires org.dynamisengine.vectrix;
     exports org.dynamisengine.nn.gpu.primitives;
     opens org.dynamisengine.nn.gpu.primitives.kernels to org.dynamisengine.gpu.api;
 }
