@@ -202,7 +202,7 @@ public final class Sampler implements AutoCloseable {
         var slot = acquire();
         if (slot != null) {
             try {
-                // signal first: from here on the slot counts as in flight until this submission completes
+                // signal first: from here on the slot counts as in flight until the runtime retires this submission
                 encoder.signal(slot.fence, ++slot.issued);
                 slot.ensure(sorted, chunkInfo, bestKeys, words.capacity());
                 slot.writeDraws(words.array());
@@ -266,34 +266,53 @@ public final class Sampler implements AutoCloseable {
 
     // --- Per-encode buffers without allocation (Phase 2b, decided 2026-12-12) --------------------------------------
     // Each slot holds one encode's buffers: the rows' draws (host-written) and the private scratch. A slot is reused only
-    // after its own fence shows that the submission that last used it completed, so a host write never races the GPU
-    // and no two submissions in flight share a buffer, whatever the backend orders between submissions. Each slot has
-    // its own fence, so its values rise in the order its encodes are submitted. An encoder that is never submitted keeps
-    // its slot; past RING_SLOTS, encode allocates buffers of its own as before 2b, and fallbacks() counts it.
-    // For one-shot submissions: a recording would replay the slot's fence value and its draws (Phase 3's replay).
+    // once the runtime has released the submission that last used it, so a host write never races the GPU and no two
+    // submissions in flight share a buffer, whatever the backend orders between submissions. Its fence reaching the
+    // value that submission signals is necessary but not enough (2026-12-14, phase3/sampler-race-2026-12-14.md):
+    // DynamisGPU keeps a submission's buffers recorded until it retires the submission, when the backend reports its
+    // command buffer complete, which comes after the fence signal is visible (Metal: MTLSharedEvent's signaledValue,
+    // then MTLCommandBufferStatusCompleted), and it refuses to map a recorded buffer. So acquire takes a slot only when
+    // its fence has passed and the runtime maps its draws buffer; a slot past its fence but not yet released is
+    // skipped (skipped() counts it), never reused. The draws buffer stands for the slot: every encode that uses the slot
+    // binds it, and the runtime releases a submission's buffers together and retires a queue's submissions in order.
+    // Each slot has its own fence, so its values rise in the order its encodes are submitted. An encoder that is never
+    // submitted keeps its slot; past RING_SLOTS, encode allocates buffers of its own as before 2b, and fallbacks()
+    // counts it. For one-shot submissions: a recording would replay the slot's fence value and its draws (Phase 3's
+    // replay).
 
     /** Slots in the ring; past them an encode allocates its own buffers. */
     static final int RING_SLOTS = 4;
 
+    /**
+     * How DynamisGPU's refusal to map a buffer that an unretired submission still has recorded begins (2.1.0,
+     * {@code ComputeDevice}, an {@code INVALID_ARGUMENT}): the one failure the ring reads as "not yet released". Should
+     * the runtime word it differently, the refusal propagates instead, and SamplerRetirementTest fails: never a reuse.
+     */
+    static final String UNRETIRED = "Buffer has recorded/in-flight GPU work";
+
     private final Object ringLock = new Object();
     private final java.util.ArrayList<Slot> ring = new java.util.ArrayList<>();
     private boolean fencesUnsupported;
-    private long allocations, fallbacks;
+    private long allocations, fallbacks, skipped;
 
     /**
-     * The ring's counters: its slots, the buffers its slots have allocated (a steady state allocates none), and the encodes
-     * that found no free slot and allocated buffers of their own.
+     * The ring's counters: its slots, the buffers its slots have allocated (a steady state allocates none), the encodes
+     * that found no free slot and allocated buffers of their own, and the slots passed over because their fence had
+     * passed but the runtime had not yet released their last submission (each one counted every time it is passed over).
      */
-    public record RingStats(int slots, long allocations, long fallbacks) { }
+    public record RingStats(int slots, long allocations, long fallbacks, long skipped) { }
 
     public RingStats ringStats() {
-        synchronized (ringLock) { return new RingStats(ring.size(), allocations, fallbacks); }
+        synchronized (ringLock) { return new RingStats(ring.size(), allocations, fallbacks, skipped); }
     }
 
     private Slot acquire() {
         synchronized (ringLock) {
             for (var slot : ring) {
-                if (!slot.busy && slot.fence.value() >= slot.issued) { slot.busy = true; return slot; }
+                if (slot.busy || slot.fence.value() < slot.issued) continue;   // its last submission is still running
+                if (!slot.released()) { skipped++; continue; }                   // past its fence, not yet retired: not free
+                slot.busy = true;
+                return slot;
             }
             if (fencesUnsupported || ring.size() >= RING_SLOTS) { fallbacks++; return null; }
             GpuFence fence;
@@ -350,6 +369,28 @@ public final class Sampler implements AutoCloseable {
             try (var mapping = draws.map(Access.WRITE)) {
                 mapping.bytes().put(words);
             }
+        }
+
+        /**
+         * Whether the runtime has released this slot's last submission: DynamisGPU maps a buffer only when no
+         * unretired submission has it recorded, so this asks it to map the draws buffer and unmaps at once. Only that
+         * refusal ({@link #UNRETIRED}) means "not yet"; any other failure propagates (guards fail closed). A slot whose
+         * draws buffer was never allocated has never been bound by a submission.
+         */
+        boolean released() {
+            if (draws == null) return true;
+            // TODO(DynamisGPU, next release): GpuBuffer.idle(), map's precondition without throwing, and javadoc on
+            // GpuBuffer.map stating this refusal; then ask idle() here and drop the exception probe and UNRETIRED.
+            GpuMapping probe;
+            try {
+                probe = draws.map(Access.WRITE);
+            } catch (ComputeException e) {
+                if (e.code() == ComputeException.Code.INVALID_ARGUMENT && e.getMessage() != null && e.getMessage().startsWith(UNRETIRED))
+                    return false;
+                throw e;
+            }
+            probe.close();
+            return true;
         }
 
         @Override public void close() {

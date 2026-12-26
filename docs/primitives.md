@@ -49,6 +49,26 @@ Contract v2 fixes the summation orders of the inference kernels, so outputs depe
 | C2.7 Sampler | Gumbel-max keyed on (seed, absolute position, token id), software exp and log, sums left to right over the sorted candidates; top-p without top-k over the 1,024 most likely tokens. Masks and bias apply to the raw logits before scaling by 1/T (l' = fl(l + bias), then −∞ where masked; Phase 2b implements them). | `Sampler` |
 | C2.8 Fast exact mode | In reproducible mode: C2.1 SKINNY to 16 rows and TILED above, software SiLU/GELU epilogues, fixed norms (`fixedRsqrt`), C2.4, the fixed-order flash and combine for prompts, C2.7. The same bits on Metal, MoltenVK and lavapipe. | "Fast exact mode" |
 
+## Fast routes (Phase 3)
+
+**The routing rule** (the maintainer, 2026-12-14). A fast route runs only on the backends where its conformance test
+runs. It checks each of its preconditions: the backend (native Metal), SIMD width 32 (the device fingerprint's minimum
+and maximum subgroup size), and the call's shape and alignment. When any one fails, the call falls back to the generic
+kernel, which gives the same bits. `FastRouteRefusalTest` refuses each precondition alone on a recording device with a
+chosen backend and fingerprint, and asserts that the generic kernel is dispatched. It needs no GPU, so it runs in every
+build.
+
+| Fast route | Generic kernel | Device preconditions | Call preconditions | Switch | Equality test |
+|---|---|---|---|---|---|
+| `Norms`: `norm_rms_fast_*` | `norm_*` | native Metal; SIMD width 32; subgroup basic and shuffle; 256-thread groups | RMSNorm, no residual, n ≤ 4,096 | `-Ddynamismlkernels.norms.fast=false` | `InferenceConformance.fastRmsNormEqualsThePortableKernel` |
+| `QuantizedGemm`: `gemm_q_skinny1_*` | `gemm_q_skinny*` | native Metal; SIMD width 32; subgroup shuffle; 256-thread groups; the paired mapping (not the 16 × 1 override) | FP16 activations; one row of one matrix; Q4_K or Q6_K; n % 16 == 0, k % 1024 == 0; no bias, activation or gate; A, W, C and the residual on 16 bytes; SKINNY's group-memory tree (no forced variant) | `-Ddynamismlkernels.skinny1=false` | `QuantizedConformance.skinny1EqualsTheGenericSkinny`, `CodegenHandPortProbe#equality` |
+
+- **`force` (tests only):** each switch also takes `force`. It compiles the route on devices whose reported subgroup
+  sizes merely include 32 (MoltenVK reports 4 to 32), to run its SPIR-V where the hardware's subgroups are 32 wide. The
+  call preconditions still apply.
+- **Where each route has run:** the equality tests run on Metal (with and without the validation layers) and, forced,
+  on MoltenVK. In default mode both routes are refused on MoltenVK and lavapipe, where the equality tests skip.
+
 ## `GemmF16`: the GEMM family
 
 `C = epilogue(alpha * op(A) * op(B) + beta * C)`:
@@ -408,8 +428,9 @@ try (var gemm = QuantizedGemm.create(device, GemmF16.Input.FP16, Precision.FP32)
     - **Speed:** on the 40-core M4 Max, 4K decode is 0.5–1.3% slower than 0.1.x across three measurements (0.5% for the shipped build), concentrated in SKINNY and
       packed K/V. 16 × 1 was 2.4% slower, 8 × 2 5.9%, and a software-pipelined paired shuffle 1.8% (Phase 2a W1).
   - **One-row entry** (Phase 3, 2026-12-14): two kernels give SKINNY's bits at one row, in both modes.
-    - **`gemm_q_skinny1_{q4k,q6k}[_h]`** (`gemm_q_skinny1_body.slang`) runs m = 1 of one matrix where the paired
-      mapping runs (native Metal on Apple GPUs). The other conditions are Q4_K or Q6_K weights, n % 16 == 0 and
+    - **`gemm_q_skinny1_{q4k,q6k}[_h]`** (`gemm_q_skinny1_body.slang`) runs m = 1 of one matrix on native Metal with
+      SIMD width 32 and the paired mapping ([Fast routes](#fast-routes-phase-3)). The other conditions are Q4_K or Q6_K
+      weights, n % 16 == 0 and
       k % 1024 == 0, and no bias, activation or gate (the residual, alpha and beta are kept). A, W, C and the residual
       must start on 16 bytes. This covers the engine's single-row q, o (with the residual), stacked q|k|v, up and head
       GEMVs.
@@ -490,9 +511,9 @@ try (var norms = Norms.create(device, Precision.FP16, Precision.FP16)) {
 - **Accuracy:** h is exact. y is bounded, because rsqrt and the division by n are the device's (`Norms.exact`, in
   double, is what tests check against).
 - **Kernels** (Phase 3, 2026-12-14): two kernels give the same bits, in both modes.
-  - **`norm_rms_fast_*`** (`norm_rms_fast_body.slang`) runs RMSNorm without a residual, rows of at most 4,096, on devices
-    with fixed 32-wide subgroups and shuffles (native Metal on Apple GPUs). This covers the engine's decode and prefill
-    norms.
+  - **`norm_rms_fast_*`** (`norm_rms_fast_body.slang`) runs RMSNorm without a residual, rows of at most 4,096, on native
+    Metal with SIMD width 32 and shuffles ([Fast routes](#fast-routes-phase-3)). This covers the engine's decode and
+    prefill norms.
     - Each thread issues all of its loads of x and w up front and keeps the values in registers, so x is read once.
     - The fixed tree takes one group barrier instead of eleven. Levels 128, 64 and 32 run in registers and levels 16
       to 1 as shuffles, with the same pairs.
