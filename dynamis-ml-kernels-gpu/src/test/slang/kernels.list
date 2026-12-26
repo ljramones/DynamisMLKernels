@@ -1,3 +1,7 @@
 # name source entry: test probes, built into src/test/resources/org/dynamisengine/nn/gpu/primitives/testkernels by scripts/build-kernels.sh
 math_probe math_probe.slang probe
 f64_probe f64_probe.slang f64Probe
+ug_sums_256 ug_sums_256.slang ug_sums_256
+ug_sums_g2 ug_sums_g2.slang ug_sums_g2
+ug_sums_g1c ug_sums_g1c.slang ug_sums_g1c
+ug_sums_g2c ug_sums_g2c.slang ug_sums_g2c
